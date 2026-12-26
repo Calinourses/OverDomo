@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OverDomo</title>
+<style>
+:root{color-scheme:light dark;--fond:light-dark(#eef1ee,#151a18);--carte:light-dark(#fff,#1f2623);--texte:light-dark(#1b2420,#e6ece8);--doux:light-dark(#5b6862,#9aa8a1);--trait:light-dark(#d3dad6,#36403b);--accent:light-dark(#17614a,#7fd0b0);--sur:light-dark(#fff,#10201a);--erreur:light-dark(#a32a1c,#ff9d8f)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fond);color:var(--texte);font:16px/1.45 "Segoe UI",system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:28px 16px 110px}
+h1{font-size:1.5rem;margin:0 0 20px}h2{font-size:1.1rem;margin:32px 0 10px}
+button,input,select{font:inherit;color:inherit;min-height:42px;border-radius:8px;border:1px solid var(--trait);background:var(--carte);padding:0 14px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:wait}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fort{background:var(--accent);color:var(--sur);border-color:var(--accent)}
+.ligne{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grandit{flex:1 1 220px;min-width:0}
+.liste{background:var(--carte);border:1px solid var(--trait);border-radius:12px}
+.liste>div{padding:14px 16px}.liste>div+div{border-top:1px solid var(--trait)}
+.nom{font-weight:600;overflow-wrap:anywhere}.doux{color:var(--doux);font-size:.9rem}
+input[type=range]{accent-color:var(--accent);padding:0;border:0;background:none;width:150px}
+.discret{border-color:transparent;color:var(--doux)}
+#connexion,#maj{background:var(--carte);border:1px solid var(--accent);border-radius:12px;padding:16px;margin-bottom:20px}
+#message{position:fixed;left:16px;right:16px;bottom:16px;max-width:828px;margin:auto;padding:12px 16px;border-radius:8px;background:var(--texte);color:var(--fond)}
+#message.erreur{background:var(--erreur)}[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<h1>OverDomo</h1>
+<div id="connexion" class="ligne" hidden><div class="grandit"><div class="nom">Google n'est pas connecté</div><div class="doux">Nécessaire pour les lumières et objets. L'enceinte fonctionne sans.</div></div><button class="fort" id="connecter">Connecter Google</button></div>
+<div id="maj" class="ligne" hidden><div class="grandit nom" id="majtexte"></div><button class="fort" id="installer">Mettre à jour</button></div>
+<form id="dire" class="ligne"><input class="grandit" name="texte" required aria-label="Commande pour Google" placeholder="Ex. : éteins toutes les lumières"><button class="fort">Envoyer</button></form>
+<h2>Lumières et objets</h2>
+<div id="appareils" class="liste"></div>
+<form id="ajouter" class="ligne" style="margin-top:10px"><input class="grandit" name="nom" required aria-label="Nom de l'appareil" placeholder="Ex. : la lumière du salon"><label class="ligne"><input type="checkbox" name="variable" style="min-height:0"> Intensité réglable</label><button>Ajouter</button></form>
+<h2>Enceintes</h2>
+<div id="enceintes" class="liste"></div>
+<footer class="ligne" style="margin-top:32px"><span class="grandit doux" id="version"></span><button class="discret" id="verifier">Rechercher une mise à jour</button><button class="discret" id="quitter">Quitter OverDomo</button></footer>
+</main><div id="message" role="status" hidden></div>
+<script>
+const $=id=>document.getElementById(id);let minuterie,suivi,vuA='',vuE='';
+function el(tag,props={},...enfants){const e=Object.assign(document.createElement(tag),props);e.append(...enfants);return e}
+function dire(t,erreur=false){const m=$('message');m.textContent=t;m.className=erreur?'erreur':'';m.hidden=false;clearTimeout(minuterie);minuterie=setTimeout(()=>m.hidden=true,erreur?9000:5000)}
+async function api(chemin,donnees){
+  let r;try{r=await fetch('/api/'+chemin,donnees?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(donnees)}:{})}
+  catch{throw Error("OverDomo ne répond plus. Relance OverDomo.bat.")}
+  const d=await r.json();if(!r.ok)throw Error(d.erreur);return d}
+async function agir(bouton,chemin,donnees){
+  if(bouton)bouton.disabled=true;
+  try{const d=await api(chemin,donnees);
+    if('reponse' in d)dire(d.reponse||'Commande envoyée. Google n’a pas renvoyé de texte.');
+    await rafraichir();return true}
+  catch(e){dire(e.message,true);return false}finally{if(bouton)bouton.disabled=false}}
+function btn(texte,chemin,donnees,classe=''){const b=el('button',{type:'button',textContent:texte,className:classe});b.onclick=()=>agir(b,chemin,donnees());return b}
+function curseur(nom,valeur,envoi){const c=el('input',{type:'range',min:0,max:100,value:valeur});c.setAttribute('aria-label',nom);c.onchange=()=>envoi(c);return c}
+function appareils(liste){
+  $('appareils').replaceChildren(...liste.map(a=>{
+    const cmd=action=>()=>({nom:a.nom,action});
+    const l=el('div',{className:'ligne'},el('div',{className:'grandit nom',textContent:a.nom}));
+    if(a.variable){const c=curseur('Intensité de '+a.nom,50,c=>agir(c,'appareil',{nom:a.nom,action:'luminosite',valeur:+c.value}));c.min=1;l.append(c)}
+    l.append(btn('Allumer','appareil',cmd('on')),btn('Éteindre','appareil',cmd('off')),btn('Retirer','retirer',()=>({nom:a.nom}),'discret'));return l}));
+  if(!liste.length)$('appareils').append(el('div',{className:'doux',textContent:'Ajoute un appareil avec le nom que tu lui donnes à voix haute, article compris.'}))}
+const ETATS={PLAYING:'Lecture',PAUSED:'En pause',BUFFERING:'Chargement'};
+function enceintes(liste,radios){
+  $('enceintes').replaceChildren(...liste.map(e=>{
+    const cmd=(action,v)=>()=>({id:e.id,action,valeur:v});
+    const infos=e.pret?[ETATS[e.etat],e.titre].filter(Boolean).join(' : ')||'Inactive':'Connexion…';
+    const l=el('div',{className:'ligne'},el('div',{className:'grandit'},el('div',{className:'nom',textContent:e.nom}),el('div',{className:'doux',textContent:infos})));
+    if(!e.pret)return l;
+    const s=el('select',{},...radios.map(r=>el('option',{textContent:r})));s.setAttribute('aria-label','Radio');
+    l.append(curseur('Volume de '+e.nom,e.volume,c=>agir(c,'enceinte',{id:e.id,action:'volume',valeur:+c.value})),
+      btn(e.muet?'Rétablir le son':'Couper le son','enceinte',cmd('muet',!e.muet)));
+    if(e.etat==='PLAYING')l.append(btn('Pause','enceinte',cmd('pause')));
+    if(e.etat==='PAUSED')l.append(btn('Reprendre','enceinte',cmd('lecture')));
+    if(ETATS[e.etat])l.append(btn('Arrêter','enceinte',cmd('stop')));
+    if(radios.length)l.append(el('div',{className:'ligne'},s,btn('Lancer la radio','enceinte',()=>({id:e.id,action:'radio',valeur:s.value}))));
+    return l}));
+  if(!liste.length)$('enceintes').append(el('div',{className:'doux',textContent:'Recherche en cours… Le PC doit être sur le même réseau que l’enceinte.'}))}
+async function rafraichir(){const d=await api('etat');$('connexion').hidden=d.connecte;
+  $('version').textContent='Version '+d.version;$('maj').hidden=!d.maj;$('majtexte').textContent=`La version ${d.maj} est disponible`;
+  const a=JSON.stringify(d.appareils),e=JSON.stringify([d.enceintes,d.radios]);
+  if(a!==vuA){appareils(d.appareils);vuA=a}
+  if(e!==vuE&&!$('enceintes').contains(document.activeElement)){enceintes(d.enceintes,d.radios);vuE=e}}
+$('connecter').onclick=e=>{dire('Autorise OverDomo dans l’onglet Google qui s’ouvre.');agir(e.target,'connexion',{})};
+$('dire').onsubmit=async e=>{e.preventDefault();const f=e.target;if(await agir(f.querySelector('button'),'dire',{texte:f.texte.value}))f.reset()};
+$('ajouter').onsubmit=async e=>{e.preventDefault();const f=e.target;if(await agir(f.querySelector('button'),'ajouter',{nom:f.nom.value,variable:f.variable.checked}))f.reset()};
+// Un clic garde le focus sur le bouton : on le relâche pour laisser l'état s'actualiser.
+$('enceintes').addEventListener('click',e=>{if(e.detail&&e.target.tagName==='BUTTON')e.target.blur()});
+$('enceintes').addEventListener('change',e=>{if(e.target.type==='range')e.target.blur()});
+rafraichir().catch(e=>dire(e.message,true));suivi=setInterval(()=>rafraichir().catch(e=>dire(e.message,true)),3000);
+$('verifier').onclick=e=>agir(e.target,'maj/verifier',{});
+$('quitter').onclick=async()=>{try{await api('quitter',{});clearInterval(suivi);document.querySelector('main').replaceChildren(el('h1',{textContent:'OverDomo est fermé'}),el('p',{textContent:'Tu peux fermer cet onglet.'}))}catch(e){dire(e.message,true)}};
+$('installer').onclick=async e=>{
+  const b=e.target,ancienne=$('version').textContent;b.disabled=true;$('majtexte').textContent='Téléchargement… Windows va te demander ton accord.';clearInterval(suivi);
+  try{await api('maj/installer',{})}catch(err){dire(err.message,true);b.disabled=false;suivi=setInterval(()=>rafraichir().catch(e=>dire(e.message,true)),3000);return}
+  $('majtexte').textContent='Installation en cours. La page va se recharger.';
+  const debut=Date.now(),t=setInterval(async()=>{
+    try{const d=await api('etat');if('Version '+d.version!==ancienne)location.reload()}catch{}
+    if(Date.now()-debut>180000){clearInterval(t);dire('L’installation semble bloquée. Relance OverDomo depuis le menu Démarrer.',true)}},1500)};
+</script></body></html>
