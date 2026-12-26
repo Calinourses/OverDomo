@@ -1,72 +1,45 @@
 import argparse
 import ctypes
-import json
 import sys
-import threading
 import time
-import urllib.request
-import webbrowser
 
 from . import OverDomoError, config
 from .assistant import Assistant
 from .enceintes import Enceintes
 from .misesajour import MisesAJour
-from .serveur import Application, creer_serveur
 
-PORTS = range(8791, 8800)
-
-
-def instance_ouverte() -> str | None:
-    """Adresse d'un OverDomo déjà lancé, s'il y en a un."""
-    for port in PORTS:
-        adresse = f"http://127.0.0.1:{port}"
-        try:
-            with urllib.request.urlopen(adresse + "/api/etat", timeout=1) as r:
-                if json.load(r).get("application") == "OverDomo":
-                    return adresse
-        except (OSError, ValueError, AttributeError):
-            pass
-    return None
+WM_CLOSE, SW_RESTORE = 0x0010, 9
 
 
-def quitter_instance() -> None:
-    adresse = instance_ouverte()
-    if adresse:
-        requete = urllib.request.Request(
-            adresse + "/api/quitter", b"{}", {"Content-Type": "application/json"})
-        urllib.request.urlopen(requete, timeout=5).close()
+def fenetre_ouverte() -> int:
+    # La classe distingue notre fenêtre d'un dossier « OverDomo » de l'Explorateur.
+    chercher = ctypes.windll.user32.FindWindowW
+    chercher.restype = ctypes.c_void_p
+    return chercher("TkTopLevel", "OverDomo") or 0
+
+
+def quitter() -> None:
+    fenetre = fenetre_ouverte()
+    if fenetre:
+        ctypes.windll.user32.PostMessageW(ctypes.c_void_p(fenetre), WM_CLOSE, 0, 0)
         time.sleep(2)  # laisse le programme libérer ses fichiers
 
 
-def ouvrir_interface(assistant: Assistant, navigateur: bool) -> None:
-    adresse = instance_ouverte()
-    if adresse:
-        if navigateur:
-            webbrowser.open(adresse)
+def ouvrir(assistant: Assistant) -> None:
+    fenetre = fenetre_ouverte()
+    if fenetre:
+        ctypes.windll.user32.ShowWindow(ctypes.c_void_p(fenetre), SW_RESTORE)
+        ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(fenetre))
         return
+    from .fenetre import Fenetre
+
     enceintes, maj = Enceintes(), MisesAJour()
-    app = Application(assistant, enceintes, maj,
-                      lambda: threading.Thread(target=serveur.shutdown).start())
-    for port in PORTS:
-        try:
-            serveur = creer_serveur(app, port)
-            break
-        except OSError:
-            continue
-    else:
-        raise OverDomoError("Aucun port libre pour ouvrir OverDomo.")
+    fenetre = Fenetre(assistant, enceintes, maj)
     enceintes.demarrer()
     maj.demarrer()
-    adresse = f"http://127.0.0.1:{port}"
-    print(f"OverDomo : {adresse}   (Ctrl+C pour quitter)", flush=True)
-    if navigateur:
-        webbrowser.open(adresse)
     try:
-        serveur.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        fenetre.mainloop()
     finally:
-        serveur.server_close()
         maj.arreter()
         enceintes.arreter()
 
@@ -74,16 +47,15 @@ def ouvrir_interface(assistant: Assistant, navigateur: bool) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(prog="overdomo", description="Pilote la maison via Google.")
     sous = p.add_subparsers(dest="commande")
-    ouvrir = sous.add_parser("ouvrir", help="ouvrir l'interface (par défaut)")
-    ouvrir.add_argument("--sans-navigateur", action="store_true")
+    sous.add_parser("ouvrir", help="ouvrir la fenêtre (par défaut)")
     sous.add_parser("quitter", help="fermer OverDomo s'il est ouvert")
     sous.add_parser("connexion", help="autoriser l'accès à Google")
     sous.add_parser("dire", help="envoyer une commande").add_argument("texte", nargs="+")
     sous.add_parser("enceintes", help="chercher les enceintes du réseau")
-    args = p.parse_args(sys.argv[1:] or ["ouvrir"])
+    args = p.parse_args()
 
     if args.commande == "quitter":
-        return quitter_instance()
+        return quitter()
     config.DOSSIER.mkdir(parents=True, exist_ok=True)
     assistant = Assistant(config.charger()["langue"])
     if args.commande == "connexion":
@@ -103,7 +75,7 @@ def main() -> None:
             print("Aucune enceinte trouvée sur ce réseau.")
         enceintes.arreter()
     else:
-        ouvrir_interface(assistant, not args.sans_navigateur)
+        ouvrir(assistant)
 
 
 def lancer() -> None:

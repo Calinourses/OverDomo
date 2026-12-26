@@ -1,3 +1,4 @@
 gassist-text==0.2.1
 PyChromecast==14.1.1
 google-auth-oauthlib==1.6.0
+customtkinter==6.0.0

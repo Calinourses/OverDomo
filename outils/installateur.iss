@@ -24,12 +24,11 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#Sortie}
 OutputBaseFilename=OverDomo-Setup-{#Version}
-SetupIconFile=icone.ico
+SetupIconFile=..\overdomo\icone.ico
 UninstallDisplayIcon={app}\OverDomo.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-; OverDomo n'a pas de fenêtre : il faut forcer sa fermeture avant de le remplacer.
 CloseApplications=force
 RestartApplications=no
 
@@ -51,8 +50,8 @@ Name: "{autodesktop}\{#Nom}"; Filename: "{app}\OverDomo.exe"; Tasks: bureau
 
 [Run]
 Filename: "{app}\OverDomo.exe"; Description: "Lancer OverDomo"; Flags: postinstall nowait skipifsilent runasoriginaluser
-; Mise à jour depuis le programme : la page déjà ouverte se recharge toute seule.
-Filename: "{app}\OverDomo.exe"; Parameters: "ouvrir --sans-navigateur"; Flags: nowait runasoriginaluser; Check: Relancer
+; Mise à jour depuis le programme : il se ferme, puis on le rouvre.
+Filename: "{app}\OverDomo.exe"; Flags: nowait runasoriginaluser; Check: Relancer
 
 [UninstallRun]
 Filename: "{app}\OverDomo.exe"; Parameters: "quitter"; Flags: runhidden; RunOnceId: "Quitter"

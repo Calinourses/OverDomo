@@ -4,22 +4,22 @@ import io
 import json
 import os
 import tempfile
-import threading
+import time
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
 os.environ["OVERDOMO_HOME"] = tempfile.mkdtemp()
 
+import customtkinter as ctk
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from overdomo import OverDomoError, config, misesajour
 from overdomo.assistant import Assistant, html_en_texte, phrase
 from overdomo.enceintes import Enceintes
-from overdomo.serveur import Application, creer_serveur
+from overdomo.fenetre import Fenetre
+from overdomo.themes import THEMES
 
 
 class TestAssistant(unittest.TestCase):
@@ -97,64 +97,95 @@ class TestMisesAJour(unittest.TestCase):
             self.assertFalse((config.DOSSIER / "maj" / "OverDomo-Setup-99.0.1.exe").exists())
 
 
-class TestServeur(unittest.TestCase):
+class TestFenetre(unittest.TestCase):
     def setUp(self):
-        self.assistant = MagicMock()
+        self.assistant, self.enceintes, self.maj = MagicMock(), MagicMock(), MagicMock(disponible=None)
         self.assistant.connecte.return_value = True
         self.assistant.dire.return_value = "D'accord"
-        self.enceintes = MagicMock()
-        self.enceintes.lister.return_value = []
-        self.maj, self.quitter = MagicMock(disponible=None), MagicMock()
-        self.s = creer_serveur(Application(self.assistant, self.enceintes, self.maj, self.quitter), 0)
-        threading.Thread(target=self.s.serve_forever, args=(0.05,), daemon=True).start()
+        self.enceintes.lister.return_value = [{
+            "id": "u1", "nom": "Salon", "modele": "Nest", "pret": True, "volume": 42, "muet": True,
+            "etat": "PAUSED", "titre": "Morceau"}]
+        self.f = Fenetre(self.assistant, self.enceintes, self.maj)
+        self.f.withdraw()
 
     def tearDown(self):
-        self.s.shutdown()
-        self.s.server_close()
+        if self.f._ouverte():
+            self.f.destroy()
         Path(config.DOSSIER, "config.json").unlink(missing_ok=True)
 
-    def appel(self, chemin, donnees=None, **entetes):
-        r = urllib.request.Request(
-            f"http://127.0.0.1:{self.s.server_address[1]}{chemin}",
-            None if donnees is None else json.dumps(donnees).encode(),
-            {"Content-Type": "application/json", **entetes})
-        try:
-            with urllib.request.urlopen(r, timeout=5) as rep:
-                return rep.status, rep.read()
-        except urllib.error.HTTPError as e:
-            return e.code, e.read()
+    def attendre(self, condition):
+        fin = time.time() + 5
+        while not condition():
+            self.assertLess(time.time(), fin, "délai dépassé")
+            self.f.update()
+            time.sleep(0.01)
 
-    def test_page_et_appareils(self):
-        self.assertEqual(self.appel("/")[0], 200)
-        lampe = {"nom": "la lampe"}
-        self.assertEqual(self.appel("/api/ajouter", lampe)[0], 200)
-        self.assertEqual(self.appel("/api/ajouter", lampe)[0], 400)
-        self.assertEqual(len(json.loads(self.appel("/api/etat")[1])["appareils"]), 1)
-        self.assertEqual(self.appel("/api/appareil", {**lampe, "action": "off"})[0], 200)
-        self.assistant.dire.assert_called_with("éteins la lampe")
-        self.appel("/api/retirer", lampe)
+    def boutons(self, parent):
+        for e in parent.winfo_children():
+            if isinstance(e, ctk.CTkButton):
+                yield e.cget("text"), e
+            yield from self.boutons(e)
+
+    def test_appareil(self):
+        self.f.e_nom.insert(0, "la lampe")
+        self.f.b_ajouter.invoke()
+        self.assertEqual(config.charger()["appareils"], [{"nom": "la lampe", "variable": False}])
+        dict(self.boutons(self.f.c_appareils))["Éteindre"].invoke()
+        self.attendre(lambda: self.f.message.cget("text") == "D'accord")
+        self.assistant.dire.assert_called_once_with("éteins la lampe")
+        self.f.e_nom.insert(0, "La Lampe")
+        self.f.b_ajouter.invoke()
+        self.assertIn("existe déjà", self.f.message.cget("text"))
+        dict(self.boutons(self.f.c_appareils))["Retirer"].invoke()
         self.assertEqual(config.charger()["appareils"], [])
 
-    def test_radio(self):
-        self.appel("/api/enceinte", {"id": "u1", "action": "radio", "valeur": "FIP"})
+    def test_enceinte(self):
+        l = self.f._lignes["u1"]
+        self.assertEqual(l["volume"].get(), 42)
+        for bouton, attendu in (("pause", ("u1", "lecture", None)), ("muet", ("u1", "muet", False))):
+            l[bouton].invoke()
+            self.attendre(lambda: self.enceintes.commander.called)
+            self.enceintes.commander.assert_called_with(*attendu)
+            self.enceintes.commander.reset_mock()
+        l["radio"].set("FIP")
+        l["lancer"].invoke()
+        self.attendre(lambda: self.enceintes.commander.called)
         self.assertIn("fip", self.enceintes.commander.call_args.args[2]["url"])
 
-    def test_maj_et_quitter(self):
-        self.maj.disponible = {"version": "9.0.0"}
-        self.assertEqual(json.loads(self.appel("/api/etat")[1])["maj"], "9.0.0")
-        self.maj.installer.side_effect = OverDomoError("annulée")
-        self.assertEqual(self.appel("/api/maj/installer", {})[0], 400)
-        self.quitter.assert_not_called()
-        self.maj.installer.side_effect = None
-        self.appel("/api/maj/installer", {})
-        self.quitter.assert_called_once()
+    def test_volume_envoye_une_fois(self):
+        curseur = self.f._lignes["u1"]["volume"]
+        for v in (50, 60, 70):
+            curseur.set(v)
+            curseur._bouge(v)
+        self.attendre(lambda: self.enceintes.commander.called)
+        self.enceintes.commander.assert_called_once_with("u1", "volume", 70)
+        self.assertEqual(curseur.get(), 70)
 
-    def test_securite_et_erreurs(self):
-        self.assertEqual(self.appel("/api/etat", Host="pirate.example")[0], 403)
-        self.assertEqual(self.appel("/api/dire", {"texte": "x"}, **{"Content-Type": "text/plain"})[0], 415)
-        self.assistant.dire.assert_not_called()
-        self.assertEqual(self.appel("/api/dire", {})[0], 404)
-        self.assertEqual(self.appel("/api/dire", [1])[0], 400)
+    def test_erreur_affichee(self):
+        self.assistant.dire.side_effect = OverDomoError("panne")
+        self.f.b_envoyer.invoke()
+        self.attendre(lambda: self.f.message.cget("text") == "panne")
+        self.assertEqual(self.f.b_envoyer.cget("state"), "normal")
+
+    def test_tous_les_themes(self):
+        self.assertEqual(len(THEMES), 12)
+        for nom, theme in THEMES.items():
+            self.f._changer_theme(nom)
+            self.attendre(lambda: self.f.cget("fg_color") == theme.fond)
+            self.assertIn("u1", self.f._lignes)
+        self.assertEqual(config.charger()["theme"], "Deadpool")
+
+    def test_mise_a_jour_ferme_la_fenetre(self):
+        self.maj.disponible = {"version": "9.0.0"}
+        self.maj.installer.side_effect = OverDomoError("annulée")
+        self.f.b_maj.invoke()
+        self.attendre(lambda: self.f.message.cget("text") == "annulée")
+        self.maj.installer.side_effect = None
+        self.f.b_maj.invoke()
+        fin = time.time() + 5
+        while self.f._ouverte() and time.time() < fin:
+            self.f.update()
+        self.assertFalse(self.f._ouverte())
 
 
 if __name__ == "__main__":

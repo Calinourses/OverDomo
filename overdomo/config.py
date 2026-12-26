@@ -12,6 +12,7 @@ _RF = "https://icecast.radiofrance.fr/"
 
 DEFAUT = {
     "langue": "fr-FR",
+    "theme": "Iron Man",
     # nom : tel qu'on le dirait à l'Assistant, article compris.
     "appareils": [],
     "radios": [
@@ -43,6 +44,22 @@ def charger() -> dict:
 
 def enregistrer(config: dict) -> None:
     ecrire(DOSSIER / "config.json", json.dumps(config, ensure_ascii=False, indent=2))
+
+
+def ajouter_appareil(nom: str, variable: bool) -> None:
+    nom, config = nom.strip(), charger()
+    if not nom:
+        raise OverDomoError("Donne un nom à l'appareil.")
+    if any(a["nom"].lower() == nom.lower() for a in config["appareils"]):
+        raise OverDomoError(f"« {nom} » existe déjà.")
+    config["appareils"].append({"nom": nom, "variable": variable})
+    enregistrer(config)
+
+
+def retirer_appareil(nom: str) -> None:
+    config = charger()
+    config["appareils"] = [a for a in config["appareils"] if a["nom"] != nom]
+    enregistrer(config)
 
 
 def secret_client() -> Path:

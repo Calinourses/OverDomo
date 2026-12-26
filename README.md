@@ -8,7 +8,7 @@ Lance `dist\OverDomo-Setup-X.Y.Z.exe`. OverDomo s'installe dans `C:\Program File
 
 Windows peut afficher « Windows a protégé votre ordinateur », car le fichier n'a pas de certificat commercial : **Informations complémentaires**, puis **Exécuter quand même**.
 
-OverDomo s'ouvre dans le navigateur, uniquement sur ce PC. Fermer l'onglet ne l'arrête pas : utilise **Quitter OverDomo** en bas de la page.
+Le menu **Thème**, en haut de la fenêtre, propose les 12 thèmes de Souris numérique.
 
 Les enceintes fonctionnent tout de suite. Pour les lumières et objets, connecte Google.
 
