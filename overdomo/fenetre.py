@@ -183,8 +183,8 @@ class Fenetre(ctk.CTk):
 
         self.avis = self._ligne(self, padx=12)
         self.c_google = self._cadre(self.avis, t.action)
-        self._texte(self.c_google, "Google n'est pas connecté : c'est nécessaire pour les lumières et objets."
-                    ).pack(side="left", padx=12, pady=10)
+        self.l_google = self._texte(self.c_google)
+        self.l_google.pack(side="left", padx=12, pady=10)
         self.b_google = self._bouton(self.c_google, "Connecter Google", self._connecter, True, width=140)
         self.b_google.pack(side="right", padx=12, pady=10)
         self.c_maj = self._cadre(self.avis, t.actif)
@@ -324,6 +324,8 @@ class Fenetre(ctk.CTk):
 
     def _actualiser(self):
         self._montrer(self.c_google, not self.assistant.connecte())
+        self._ecrire(self.l_google, "L'autorisation Google a expiré. Reconnecte-toi pour piloter tes appareils."
+                     if self.assistant.expire else "Connecte Google pour piloter les lumières et objets.")
         maj = self.maj.disponible
         self._montrer(self.c_maj, bool(maj))
         if maj and self.b_maj.cget("state") == "normal":

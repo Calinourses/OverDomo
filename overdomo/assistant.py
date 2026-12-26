@@ -13,6 +13,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 
 from . import OverDomoError, config
 
+EXPIRE = "L'autorisation Google a expiré : clique sur « Connecter Google »."
 SCOPES = ["https://www.googleapis.com/auth/assistant-sdk-prototype"]
 
 
@@ -47,9 +48,10 @@ class Assistant:
         self._verrou = threading.Lock()
         self._connexion = threading.Lock()
         self._jeton = config.DOSSIER / "token.json"
+        self.expire = False  # autorisation refusée par Google : il faut se reconnecter
 
     def connecte(self) -> bool:
-        return self._jeton.exists()
+        return self._jeton.exists() and not self.expire
 
     def connecter(self) -> None:
         """Ouvre le navigateur sur la page d'autorisation Google."""
@@ -65,6 +67,7 @@ class Assistant:
                 prompt="consent",
             )
             config.ecrire(self._jeton, identifiants.to_json())
+            self.expire = False
         except OverDomoError:
             raise
         except Exception as e:  # refus, délai dépassé, fichier invalide…
@@ -73,6 +76,8 @@ class Assistant:
             self._connexion.release()
 
     def _identifiants(self) -> Credentials:
+        if self.expire:
+            raise OverDomoError(EXPIRE)
         if not self.connecte():
             raise OverDomoError("Google n'est pas encore connecté.")
         try:
@@ -82,7 +87,10 @@ class Assistant:
                 config.ecrire(self._jeton, identifiants.to_json())
             return identifiants
         except (RefreshError, ValueError) as e:
-            raise OverDomoError("L'autorisation Google a expiré : reconnecte Google.") from e
+            if getattr(e, "retryable", False):  # panne passagère chez Google
+                raise OverDomoError("Google ne répond pas pour l'instant. Réessaie.") from e
+            self.expire = True
+            raise OverDomoError(EXPIRE) from e
         except GoogleAuthError as e:
             raise OverDomoError("Google est injoignable. Vérifie la connexion Internet.") from e
 
@@ -99,6 +107,9 @@ class Assistant:
                 ) as assistant:
                     reponse, html, _ = assistant.assist(texte)
             except grpc.RpcError as e:
+                if e.code() == grpc.StatusCode.UNAUTHENTICATED:  # accès retiré dans le compte Google
+                    self.expire = True
+                    raise OverDomoError(EXPIRE) from e
                 if e.code() == grpc.StatusCode.PERMISSION_DENIED:
                     raise OverDomoError(
                         "Google refuse l'accès : active « Google Assistant API » dans ton projet Google Cloud."

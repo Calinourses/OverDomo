@@ -14,6 +14,7 @@ os.environ["OVERDOMO_HOME"] = tempfile.mkdtemp()
 
 import customtkinter as ctk
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from google.auth.exceptions import RefreshError
 
 from overdomo import OverDomoError, config, misesajour
 from overdomo import appareils as ap
@@ -31,6 +32,22 @@ class TestAssistant(unittest.TestCase):
     def test_non_connecte(self):
         with self.assertRaisesRegex(OverDomoError, "pas encore connecté"):
             Assistant("fr-FR").dire("allume")
+
+    def test_expiration_puis_reconnexion(self):
+        a = Assistant("fr-FR")
+        config.ecrire(a._jeton, json.dumps({"client_id": "x", "client_secret": "x", "refresh_token": "x"}))
+        self.addCleanup(a._jeton.unlink, missing_ok=True)
+        cible = "overdomo.assistant.Credentials.refresh"
+        with patch(cible, side_effect=RefreshError("panne", retryable=True)), self.assertRaisesRegex(OverDomoError, "Réessaie"):
+            a.dire("allume")
+        self.assertTrue(a.connecte())
+        with patch(cible, side_effect=RefreshError("invalid_grant")), self.assertRaisesRegex(OverDomoError, "expiré"):
+            a.dire("allume")
+        self.assertFalse(a.connecte())
+        with patch.object(config, "secret_client"), patch("overdomo.assistant.InstalledAppFlow") as flux:
+            flux.from_client_secrets_file.return_value.run_local_server.return_value.to_json.return_value = "{}"
+            a.connecter()
+        self.assertTrue(a.connecte())
 
     def test_envoi_en_francais_et_repli_html(self):
         with patch.object(Assistant, "_identifiants"), patch("overdomo.assistant.TextAssistant") as T:
@@ -146,7 +163,7 @@ class TestMisesAJour(unittest.TestCase):
 class TestFenetre(unittest.TestCase):
     def setUp(self):
         self.assistant, self.enceintes, self.maj = MagicMock(), MagicMock(), MagicMock(disponible=None)
-        self.assistant.connecte.return_value = True
+        self.assistant.connecte.return_value, self.assistant.expire = True, False
         self.enceintes.lister.return_value = [{
             "id": "u1", "nom": "Salon", "modele": "Nest", "pret": True, "volume": 42, "muet": True,
             "etat": "PAUSED", "titre": "Morceau", "suivant": True, "precedent": False, "deplacable": True,
@@ -214,6 +231,20 @@ class TestFenetre(unittest.TestCase):
         dict(self.boutons(o["bloc"]))["Réglages"].invoke()
         [b for _, b in self.boutons(o["panneau"])][7].invoke()
         self.attendre(lambda: any(c.args[0] == "change la couleur de Divan en bleu" for c in self.assistant.dire.call_args_list))
+
+    def test_bouton_reapparait_a_l_expiration(self):
+        self.assertFalse(self.f.c_google.winfo_manager())
+        self.assistant.connecte.return_value, self.assistant.expire = False, True
+        self.attendre(lambda: self.f.c_google.winfo_manager())
+        self.assertIn("expiré", self.f.l_google.cget("text"))
+
+        def connecter():
+            self.assistant.connecte.return_value, self.assistant.expire = True, False
+
+        self.assistant.connecter.side_effect = connecter
+        self.assistant.dire.reset_mock()
+        self.f.b_google.invoke()
+        self.attendre(lambda: not self.f.c_google.winfo_manager() and self.assistant.dire.called)
 
     def test_sans_appareil(self):
         config.enregistrer(config.DEFAUT)
