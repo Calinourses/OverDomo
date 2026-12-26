@@ -18,6 +18,7 @@ from google.auth.exceptions import RefreshError
 
 from overdomo import OverDomoError, config, misesajour
 from overdomo import appareils as ap
+from overdomo import ecoute
 from overdomo.assistant import Assistant, html_en_texte
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
@@ -160,6 +161,33 @@ class TestMisesAJour(unittest.TestCase):
             self.assertFalse((config.DOSSIER / "maj" / "OverDomo-Setup-99.0.1.exe").exists())
 
 
+def flux(*items):
+    corps = "".join(f"<item><title>{t}</title><pubDate>Sat, 26 Dec 2026 07:00:00 +0100</pubDate>"
+                    f"<enclosure url='{u}' type='{g}'/></item>" for t, u, g in items)
+    return f"<rss><channel><title>Émission</title>{corps}</channel></rss>".encode()
+
+
+class TestPodcasts(unittest.TestCase):
+    def lire(self, contenu):
+        with patch("overdomo.ecoute.requests.get") as get:
+            get.return_value.__enter__.return_value.iter_content.return_value = [contenu[i:i + 50] for i in range(0, len(contenu), 50)]
+            return ecoute.episodes("https://exemple.test/flux")
+
+    def test_episodes(self):
+        l = self.lire(flux(("A &amp; B", "https://x.test/a.mp3?p=1&amp;q=2", "audio/mpeg"), ("Vidéo", "https://x.test/v.mp4", "video/mp4"),
+                           ("Local", "file:///c:/x.mp3", "audio/mpeg"), ("C", "https://x.test/c.m4a", "audio/x-m4a")))
+        self.assertEqual(l, [
+            {"nom": "A & B", "jour": "26/12", "url": "https://x.test/a.mp3?p=1&q=2", "type": "audio/mpeg"},
+            {"nom": "C", "jour": "26/12", "url": "https://x.test/c.m4a", "type": "audio/mp4"}])
+        self.assertEqual(len(self.lire(flux(*[(str(i), "https://x.test/a.mp3", "audio/mpeg") for i in range(60)]))), ecoute.EPISODES)
+
+    def test_flux_casse(self):
+        with self.assertRaisesRegex(OverDomoError, "répond pas"):
+            self.lire(b"<html><p>panne</html>")
+        with self.assertRaisesRegex(OverDomoError, "Aucun"):
+            self.lire(flux())
+
+
 class TestFenetre(unittest.TestCase):
     def setUp(self):
         self.assistant, self.enceintes, self.maj = MagicMock(), MagicMock(), MagicMock(disponible=None)
@@ -266,6 +294,51 @@ class TestFenetre(unittest.TestCase):
         l["lancer"].invoke()
         self.attendre(lambda: self.enceintes.commander.called)
         self.assertIn("fip", self.enceintes.commander.call_args.args[2]["url"])
+
+    def deux_enceintes(self):
+        salon = self.enceintes.lister.return_value[0]
+        self.enceintes.lister.return_value = [salon, {**salon, "id": "u2", "nom": "Cuisine"}]
+        self.f._aller("Son")
+        self.f._actualiser()
+        return self.f._lignes["u1"], self.f._lignes["u2"]
+
+    def test_recherche_musique(self):
+        l, _ = self.deux_enceintes()
+        with patch("overdomo.fenetre.webbrowser.open") as ouvrir:
+            l["youtube"].invoke()
+            ouvrir.assert_not_called()
+            l["musique"].insert(0, " Noir Désir & AC/DC ")
+            l["youtube"].invoke()
+            ouvrir.assert_called_once_with("https://music.youtube.com/search?q=Noir%20D%C3%A9sir%20%26%20AC%2FDC")
+        self.assertIn("Salon", self.f.message.cget("text"))
+
+    def test_podcast_par_enceinte(self):
+        salon, cuisine = self.deux_enceintes()
+        double = [{"nom": "Titre", "jour": "26/12", "url": f"https://x.test/{i}.mp3", "type": "audio/mpeg"} for i in (1, 2)]
+        cuisine["podcast"].set("LEGEND")
+        with patch("overdomo.ecoute.episodes", return_value=double):
+            self.f._choisir_podcast(cuisine, "LEGEND")
+            self.attendre(lambda: cuisine["ecouter"].cget("state") == "normal")
+        self.assertEqual((len(cuisine["episodes"]), salon["episodes"], salon["ecouter"].cget("state")), (2, {}, "disabled"))
+        cuisine["episode"].set(list(cuisine["episodes"])[1])
+        cuisine["ecouter"].invoke()
+        self.attendre(lambda: self.enceintes.commander.called)
+        self.enceintes.commander.assert_called_with("u2", "ecouter", double[1])
+        with patch("overdomo.ecoute.episodes", side_effect=OverDomoError("Ce podcast ne répond pas")):
+            self.f._choisir_podcast(cuisine, "LEGEND")
+            self.attendre(lambda: cuisine["episode"].get() == "Indisponible")
+
+    def test_theme_change_pendant_le_chargement(self):
+        _, cuisine = self.deux_enceintes()
+        cuisine["podcast"].set("LEGEND")
+        with patch("overdomo.ecoute.episodes", side_effect=lambda _: time.sleep(0.3) or [{"nom": "T", "jour": "", "url": "https://x.test/1.mp3", "type": "audio/mpeg"}]):
+            self.f._choisir_podcast(cuisine, "LEGEND")
+            self.f._construire()
+            fin = time.time() + 1
+            while time.time() < fin:
+                self.f.update()
+                time.sleep(0.01)
+        self.assertEqual(cuisine["episodes"], {})
 
     def test_reglages_enceinte(self):
         self.f._aller("Son")

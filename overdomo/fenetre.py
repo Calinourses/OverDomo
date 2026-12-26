@@ -10,7 +10,7 @@ from tkinter import filedialog
 
 import customtkinter as ctk
 
-from . import VERSION, OverDomoError, config
+from . import VERSION, OverDomoError, config, ecoute
 from . import appareils as ap
 from .themes import DEFAUT, THEMES
 
@@ -159,7 +159,7 @@ class Fenetre(ctk.CTk):
         self.configure(fg_color=t.fond)
         for enfant in self.winfo_children():
             enfant.destroy()
-        self._radios = {r["nom"]: r for r in c["radios"]}
+        self._radios = {nom: {"nom": nom, "url": url} for nom, url in ecoute.RADIOS.items()}
         self._appareils = [{"piece": "Mes appareils", "type": ap.LUMIERE, "hors_ligne": False, **a}
                            for a in c["appareils"]]
         self._pieces = {a["piece"] for a in self._appareils}
@@ -228,19 +228,105 @@ class Fenetre(ctk.CTk):
         arret = self._bouton(ligne, "Tout arrêter", width=100)
         arret.configure(command=lambda: self._partout(arret, "stop"))
         arret.pack(side="right", padx=(8, 0))
-        if self._radios:
-            lancer = self._bouton(ligne, "Lancer partout", width=112)
-            radio = self._menu(ligne, list(self._radios), largeur=140)
-            lancer.configure(command=lambda: self._partout(lancer, "radio", self._radios[radio.get()]))
-            lancer.pack(side="right", padx=(8, 0))
-            radio.pack(side="right")
+        lancer = self._bouton(ligne, "Lancer partout", width=112)
+        radio = self._menu(ligne, list(self._radios), largeur=140)
+        lancer.configure(command=lambda: self._partout(lancer, "ecouter", self._radios[radio.get()]))
+        lancer.pack(side="right", padx=(8, 0))
+        radio.pack(side="right")
         self.c_enceintes = self._cadre(page)
         self.c_enceintes.pack(fill="x", padx=8, pady=(4, 12))
         self.l_recherche = self._texte(
             self.c_enceintes, "Recherche en cours… Le PC doit être sur le même réseau que l'enceinte.", self.t.pale)
         self.l_recherche.pack(fill="x", padx=12, pady=12)
+        aide = self._texte(page, "Musique : la recherche s'ouvre dans YouTube Music, clique sur le résultat pour l'écouter. "
+                           "Avec Chrome, le menu ⋮ puis « Caster » envoie le son à l'enceinte.", self.t.pale, taille=12)
+        aide.configure(justify="left", wraplength=760)
+        aide.pack(fill="x", padx=12, pady=(0, 8))
         self.l_absentes = self._texte(page, couleur=self.t.pale)
         self.l_absentes.pack(fill="x", padx=12)
+
+    def _ligne_ecoute(self, cadre, titre):
+        ligne = self._ligne(cadre, pady=(8, 0))
+        etiquette = self._texte(ligne, titre, self.t.pale)
+        etiquette.configure(width=62)
+        etiquette.pack(side="left")
+        return ligne
+
+    def _lignes_ecoute(self, cadre, l, commande):
+        """Radio, podcasts et musique, propres à chaque enceinte."""
+        t = self.t
+        ligne = self._ligne_ecoute(cadre, "Radio")
+        l["lancer"] = self._bouton(ligne, "Lancer", width=76)
+        l["radio"] = self._menu(ligne, list(self._radios), largeur=190)
+        l["lancer"].configure(command=lambda: commande(l["lancer"], "ecouter", self._radios[l["radio"].get()]))
+        l["lancer"].pack(side="right", padx=(8, 0))
+        l["radio"].pack(side="left", fill="x", expand=True)
+
+        ligne = self._ligne_ecoute(cadre, "Podcast")
+        l["episodes"] = {}
+        l["podcast"] = self._menu(ligne, list(ecoute.PODCASTS), lambda nom: self._choisir_podcast(l, nom), 190)
+        l["podcast"].set("Choisir")
+        l["episode"] = self._menu(ligne, [""])
+        l["episode"].configure(state="disabled", dynamic_resizing=False)
+        l["episode"].set("Choisis d'abord une émission")
+        l["ecouter"] = self._bouton(ligne, "Lancer", width=76, state="disabled")
+
+        def lancer():
+            if episode := l["episodes"].get(l["episode"].get()):  # rien pendant le chargement
+                commande(l["ecouter"], "ecouter", episode)
+
+        l["ecouter"].configure(command=lancer)
+        l["podcast"].pack(side="left")
+        l["ecouter"].pack(side="right", padx=(8, 0))
+        l["episode"].pack(side="left", fill="x", expand=True, padx=(8, 0))
+
+        ligne = self._ligne_ecoute(cadre, "Musique")
+        l["musique"] = ctk.CTkEntry(
+            ligne, placeholder_text="Titre ou artiste", height=34, corner_radius=4, border_width=1,
+            fg_color=t.panneau, border_color=t.bordure, text_color=t.texte, placeholder_text_color=t.pale,
+            font=(POLICE, 13))
+        l["musique"].bind("<Return>", lambda _: self._chercher_musique(l))
+        l["youtube"] = self._bouton(ligne, "YouTube Music", lambda: self._chercher_musique(l), width=130)
+        l["youtube"].pack(side="right", padx=(8, 0))
+        l["musique"].pack(side="left", fill="x", expand=True)
+
+    def _chercher_musique(self, l):
+        texte = l["musique"].get().strip()
+        if not texte:
+            return self.dire("Écris d'abord un titre ou un artiste.", erreur=True)
+        webbrowser.open(ecoute.recherche_youtube(texte))
+        self.dire(f"Ouvert dans YouTube Music. Pour l'enceinte : menu ⋮ de Chrome, « Caster », « {l['nom'].cget('text')} ».")
+
+    def _choisir_podcast(self, l, nom):
+        l["episodes"] = {}
+        l["ecouter"].configure(state="disabled")
+        l["episode"].configure(state="disabled")
+        l["episode"].set("Chargement…")
+
+        def recus(liste):
+            # Le thème a pu changer, ou une autre émission être choisie entre-temps.
+            if not l["podcast"].winfo_exists() or l["podcast"].get() != nom:
+                return
+            if isinstance(liste, OverDomoError):
+                l["episode"].set("Indisponible")
+                return self.dire(str(liste), erreur=True)
+            for e in liste:
+                base = texte = court(f"{e['jour']}  {e['nom']}".strip(), 80)
+                n = 2
+                while texte in l["episodes"]:
+                    texte, n = f"{base} ({n})", n + 1
+                l["episodes"][texte] = e
+            l["episode"].configure(values=list(l["episodes"]), state="normal")
+            l["episode"].set(next(iter(l["episodes"])))
+            l["ecouter"].configure(state="normal")
+
+        def lire():
+            try:
+                return ecoute.episodes(ecoute.PODCASTS[nom])
+            except OverDomoError as e:
+                return e
+
+        self.tache(lire, fini=recus)
 
     def _creer_enceinte(self, ident):
         cadre = ctk.CTkFrame(self.c_enceintes, fg_color="transparent")
@@ -264,14 +350,6 @@ class Fenetre(ctk.CTk):
         l["stop"] = self._bouton(bas, "Arrêter", width=76)
         l["stop"].configure(command=lambda: commande(l["stop"], "stop"))
         l["muet"].pack(side="left", padx=(8, 0))
-        if self._radios:
-            l["lancer"] = self._bouton(bas, "Lancer", width=76)
-            l["radio"] = self._menu(bas, list(self._radios), largeur=140)
-            l["lancer"].configure(command=lambda: commande(
-                l["lancer"], "radio", self._radios[l["radio"].get()]))
-            l["lancer"].pack(side="right", padx=(8, 0))
-            l["radio"].pack(side="right")
-            self._texte(bas, "Radio", self.t.pale).pack(side="right", padx=8)
 
         # Lecture en cours : piste, avance, position.
         l["lecture"] = lecture = ctk.CTkFrame(cadre, fg_color="transparent")
@@ -285,6 +363,8 @@ class Fenetre(ctk.CTk):
         l["temps"] = self._texte(lecture, couleur=self.t.pale)
 
         # Réglages rapides.
+        ecoutes = self._ligne(cadre, side="bottom")
+        self._lignes_ecoute(ecoutes, l, commande)
         reglages = self._ligne(cadre, side="bottom", pady=(8, 0))
         self._texte(reglages, "Volume", self.t.pale).pack(side="left")
         for v in (10, 25, 50, 75):
@@ -315,7 +395,7 @@ class Fenetre(ctk.CTk):
         """Même commande sur toutes les enceintes prêtes."""
         def executer():
             for e in self.enceintes.lister():
-                if e["pret"] and (action == "radio" or e["etat"] in ETATS):
+                if e["pret"] and (action == "ecouter" or e["etat"] in ETATS):
                     self.enceintes.commander(e["id"], action, valeur)
 
         self.tache(executer, bouton)

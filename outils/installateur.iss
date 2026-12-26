@@ -31,6 +31,8 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=force
 RestartApplications=no
+; Windows relit les icônes à la fin de l'installation.
+ChangesAssociations=yes
 
 [Languages]
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
@@ -45,8 +47,8 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#Nom}"; Filename: "{app}\OverDomo.exe"
-Name: "{autodesktop}\{#Nom}"; Filename: "{app}\OverDomo.exe"; Tasks: bureau
+Name: "{autoprograms}\{#Nom}"; Filename: "{app}\OverDomo.exe"; AppUserModelID: "Calinourses.OverDomo"
+Name: "{autodesktop}\{#Nom}"; Filename: "{app}\OverDomo.exe"; AppUserModelID: "Calinourses.OverDomo"; Tasks: bureau
 
 [Run]
 Filename: "{app}\OverDomo.exe"; Description: "Lancer OverDomo"; Flags: postinstall nowait skipifsilent runasoriginaluser

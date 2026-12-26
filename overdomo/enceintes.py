@@ -64,11 +64,11 @@ class Enceintes:
                 cast.set_volume(max(0, min(100, int(valeur))) / 100)
             elif action == "muet":
                 cast.set_volume_muted(bool(valeur))
-            elif action == "radio":
-                media.play_media(valeur["url"], "audio/mpeg", title=valeur["nom"])
+            elif action == "ecouter":
+                media.play_media(valeur["url"], valeur.get("type", "audio/mpeg"), title=valeur["nom"])
                 media.block_until_active(timeout=10)
                 if media.status.media_session_id is None:
-                    raise OverDomoError("L'enceinte n'a pas pu lancer cette radio.")
+                    raise OverDomoError("L'enceinte n'a pas pu lancer cette écoute.")
             elif action == "stop":
                 cast.quit_app()
             elif action in ("lecture", "pause", "suivant", "precedent", "position"):

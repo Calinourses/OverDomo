@@ -9,6 +9,7 @@ from .enceintes import Enceintes
 from .misesajour import MisesAJour
 
 WM_CLOSE, SW_RESTORE = 0x0010, 9
+IDENTITE = "Calinourses.OverDomo"  # la même que celle des raccourcis (installateur.iss)
 
 
 def fenetre_ouverte() -> int:
@@ -31,6 +32,8 @@ def ouvrir(assistant: Assistant) -> None:
         ctypes.windll.user32.ShowWindow(ctypes.c_void_p(fenetre), SW_RESTORE)
         ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(fenetre))
         return
+    # Sans identité propre, la barre des tâches peut garder l'icône d'une ancienne version.
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(IDENTITE)
     from .fenetre import Fenetre
 
     enceintes, maj = Enceintes(), MisesAJour()
