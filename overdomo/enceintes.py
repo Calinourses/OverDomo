@@ -44,7 +44,12 @@ class Enceintes:
                 "volume": round(etat.volume_level * 100) if etat else None,
                 "muet": bool(etat and etat.volume_muted),
                 "etat": media.player_state if media else None,
-                "titre": media.title if media else None,
+                "titre": " · ".join(filter(None, (media.artist, media.title))) if media else None,
+                "suivant": bool(media and media.supports_queue_next),
+                "precedent": bool(media and media.supports_queue_prev),
+                "deplacable": bool(media and media.supports_seek and media.duration),
+                "position": media.adjusted_current_time if media else None,
+                "duree": media.duration if media else None,
             })
         return sorted(resultat, key=lambda e: e["nom"] or "")
 
@@ -66,10 +71,14 @@ class Enceintes:
                     raise OverDomoError("L'enceinte n'a pas pu lancer cette radio.")
             elif action == "stop":
                 cast.quit_app()
-            elif action in ("lecture", "pause"):
+            elif action in ("lecture", "pause", "suivant", "precedent", "position"):
                 if media.status.media_session_id is None:
                     raise OverDomoError("Rien n'est en cours de lecture sur cette enceinte.")
-                media.play() if action == "lecture" else media.pause()
+                if action == "position":
+                    media.seek(max(0.0, float(valeur)))
+                else:
+                    {"lecture": media.play, "pause": media.pause,
+                     "suivant": media.queue_next, "precedent": media.queue_prev}[action]()
             else:
                 raise OverDomoError(f"Action inconnue : {action}")
         except PyChromecastError as e:

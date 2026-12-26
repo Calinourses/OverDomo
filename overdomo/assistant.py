@@ -41,16 +41,6 @@ def html_en_texte(html: bytes | None) -> str:
     return re.sub(r"\s+", " ", " ".join(analyseur.morceaux)).strip()
 
 
-def phrase(nom: str, action: str, valeur=None) -> str:
-    if action == "on":
-        return f"allume {nom}"
-    if action == "off":
-        return f"éteins {nom}"
-    if action == "luminosite":
-        return f"règle la luminosité de {nom} à {max(1, min(100, int(valeur)))} %"
-    raise OverDomoError(f"Action inconnue : {action}")
-
-
 class Assistant:
     def __init__(self, langue: str):
         self.langue = langue
@@ -113,5 +103,7 @@ class Assistant:
                     raise OverDomoError(
                         "Google refuse l'accès : active « Google Assistant API » dans ton projet Google Cloud."
                     ) from e
+                if e.code() == grpc.StatusCode.RESOURCE_EXHAUSTED:
+                    raise OverDomoError("Trop de commandes envoyées à Google. Réessaie un peu plus tard.") from e
                 raise OverDomoError(f"Google Assistant a échoué : {e.details()}") from e
         return reponse or html_en_texte(html)

@@ -9,17 +9,23 @@ from . import OverDomoError
 DOSSIER = Path(os.environ.get("OVERDOMO_HOME") or Path.home() / ".overdomo")
 PROJET = Path(__file__).resolve().parent.parent
 _RF = "https://icecast.radiofrance.fr/"
+_RTBF = "https://radios.rtbf.be/"
 
 DEFAUT = {
     "langue": "fr-FR",
     "theme": "Iron Man",
-    # nom : tel qu'on le dirait à l'Assistant, article compris.
+    # Rempli par l'import depuis Google Home : nom, piece, type, hors_ligne.
     "appareils": [],
     "radios": [
         {"nom": "France Inter", "url": _RF + "franceinter-midfi.mp3"},
         {"nom": "France Info", "url": _RF + "franceinfo-midfi.mp3"},
         {"nom": "FIP", "url": _RF + "fip-midfi.mp3"},
         {"nom": "France Musique", "url": _RF + "francemusique-midfi.mp3"},
+        {"nom": "France Culture", "url": _RF + "franceculture-midfi.mp3"},
+        {"nom": "Mouv'", "url": _RF + "mouv-midfi.mp3"},
+        {"nom": "La Première", "url": _RTBF + "laprem1ere-128.mp3"},
+        {"nom": "Classic 21", "url": _RTBF + "classic21-128.mp3"},
+        {"nom": "Musiq3", "url": _RTBF + "musiq3-128.mp3"},
     ],
 }
 
@@ -44,22 +50,6 @@ def charger() -> dict:
 
 def enregistrer(config: dict) -> None:
     ecrire(DOSSIER / "config.json", json.dumps(config, ensure_ascii=False, indent=2))
-
-
-def ajouter_appareil(nom: str, variable: bool) -> None:
-    nom, config = nom.strip(), charger()
-    if not nom:
-        raise OverDomoError("Donne un nom à l'appareil.")
-    if any(a["nom"].lower() == nom.lower() for a in config["appareils"]):
-        raise OverDomoError(f"« {nom} » existe déjà.")
-    config["appareils"].append({"nom": nom, "variable": variable})
-    enregistrer(config)
-
-
-def retirer_appareil(nom: str) -> None:
-    config = charger()
-    config["appareils"] = [a for a in config["appareils"] if a["nom"] != nom]
-    enregistrer(config)
 
 
 def secret_client() -> Path:

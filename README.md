@@ -26,9 +26,20 @@ Utilise le compte Google de l'application Google Home. Les intitulés de la cons
 
 Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation échoue sans explication, passe la page Google en français ou en anglais.
 
-## Ajouter un appareil
+## Les onglets
 
-Donne-lui le nom que tu utilises à voix haute, article compris : « la lumière du salon ». OverDomo envoie alors « allume la lumière du salon ». Le champ du haut accepte n'importe quelle phrase.
+- **Son** : volume, coupure du son, pause, piste, position, radios et arrêt automatique de chaque enceinte. L'arrêt automatique fonctionne tant qu'OverDomo est ouvert.
+- **Lumière** : lampes rangées par pièce, avec intensité et couleur dans **Réglages**. Une lampe qui ne gère pas la couleur ignore ce réglage.
+- **Autres** : climatiseurs (température, mode), télévisions et prises.
+
+## Récupérer ses appareils
+
+À refaire seulement quand tu ajoutes ou renommes un appareil. Clique sur **Mettre à jour mes appareils**, puis :
+
+1. Ouvre Google Home sur le Web et choisis **Appareils**.
+2. Déplie chaque groupe avec sa petite flèche.
+3. Fais Ctrl+S et enregistre la page (type « Page Web complète »).
+4. Choisis ce fichier dans OverDomo.
 
 ## Mises à jour
 
@@ -54,9 +65,11 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 ## Limites
 
-- L'Assistant ne communique pas l'état des lampes : OverDomo affiche sa réponse, quand il y en a une, pas l'état réel.
-- Les routines et la musique (Spotify, YouTube Music…) ne se lancent pas par cette API. Tu peux mettre en pause ou régler une musique déjà lancée sur l'enceinte.
-- Google remplace l'Assistant par Gemini. Aucune date d'arrêt n'a été trouvée pour cette API en décembre 2026, mais elle pourrait fermer. Le successeur, Home MCP, demande un abonnement Google Home Premium Advanced.
+- Les états sont lus à l'ouverture d'un onglet et avec **Actualiser les états**, pas en continu : Google limite le nombre de demandes par jour.
+- Google ne dit pas quelles lampes gèrent l'intensité ou la couleur : les réglages sont proposés pour toutes.
+- Alarmes, égaliseur, Bluetooth et Ne pas déranger des enceintes restent réservés à l'application Google Home.
+- Les routines et la musique (Spotify, YouTube Music…) ne se lancent pas par cette API. Une musique déjà lancée peut être pilotée.
+- Google remplace l'Assistant par Gemini. Aucune date d'arrêt n'a été trouvée pour cette API en décembre 2026, mais elle pourrait fermer.
 
 ## Données
 
