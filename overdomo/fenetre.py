@@ -238,8 +238,8 @@ class Fenetre(ctk.CTk):
         self.l_recherche = self._texte(
             self.c_enceintes, "Recherche en cours… Le PC doit être sur le même réseau que l'enceinte.", self.t.pale)
         self.l_recherche.pack(fill="x", padx=12, pady=12)
-        aide = self._texte(page, "Musique : la recherche s'ouvre dans YouTube Music, clique sur le résultat pour l'écouter. "
-                           "Avec Chrome, le menu ⋮ puis « Caster » envoie le son à l'enceinte.", self.t.pale, taille=12)
+        aide = self._texte(page, "Musique : sans abonnement Premium, Spotify et YouTube Music jouent une station "
+                           "dans le style demandé, pas forcément le titre exact.", self.t.pale, taille=12)
         aide.configure(justify="left", wraplength=760)
         aide.pack(fill="x", padx=12, pady=(0, 8))
         self.l_absentes = self._texte(page, couleur=self.t.pale)
@@ -285,17 +285,24 @@ class Fenetre(ctk.CTk):
             ligne, placeholder_text="Titre ou artiste", height=34, corner_radius=4, border_width=1,
             fg_color=t.panneau, border_color=t.bordure, text_color=t.texte, placeholder_text_color=t.pale,
             font=(POLICE, 13))
-        l["musique"].bind("<Return>", lambda _: self._chercher_musique(l))
-        l["youtube"] = self._bouton(ligne, "YouTube Music", lambda: self._chercher_musique(l), width=130)
-        l["youtube"].pack(side="right", padx=(8, 0))
+        for service in reversed(ecoute.SERVICES):
+            l[service] = self._bouton(ligne, service, lambda s=service: self._jouer_musique(l, s), width=116)
+            l[service].pack(side="right", padx=(8, 0))
         l["musique"].pack(side="left", fill="x", expand=True)
 
-    def _chercher_musique(self, l):
+    def _jouer_musique(self, l, service):
         texte = l["musique"].get().strip()
         if not texte:
             return self.dire("Écris d'abord un titre ou un artiste.", erreur=True)
-        webbrowser.open(ecoute.recherche_youtube(texte))
-        self.dire(f"Ouvert dans YouTube Music. Pour l'enceinte : menu ⋮ de Chrome, « Caster », « {l['nom'].cget('text')} ».")
+
+        def reussi(reponse):
+            if reponse:
+                return self.dire(reponse, erreur=ap.refus(reponse))
+            self.dire("Google n'a pas répondu. Si rien ne démarre, réessaie.", erreur=True)
+
+        self.dire(f"Je demande à {service}…")
+        phrase = ecoute.demande_musique(texte, service, l["nom_exact"])
+        self.tache(lambda: self.assistant.dire(phrase), l[service], reussi)
 
     def _choisir_podcast(self, l, nom):
         l["episodes"] = {}
@@ -429,6 +436,7 @@ class Fenetre(ctk.CTk):
             l = self._lignes[e["id"]]
             etat = ETATS.get(e["etat"])
             infos = " : ".join(filter(None, (etat, e["titre"]))) if etat else "Inactive"
+            l["nom_exact"] = e["nom"] or ""
             self._ecrire(l["nom"], court(e["nom"] or "Enceinte", 30))
             self._ecrire(l["infos"], court(infos) if e["pret"] else "Connexion…")
             self._montrer(l["commandes"], e["pret"], fill="x", pady=(6, 0))

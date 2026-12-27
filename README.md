@@ -28,7 +28,7 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 
 ## Les onglets
 
-- **Son** : volume, coupure du son, pause, piste, position, 26 radios et arrêt automatique de chaque enceinte ; 20 podcasts ; recherche d'un titre ou d'un artiste dans YouTube Music. L'arrêt automatique fonctionne tant qu'OverDomo est ouvert.
+- **Son** : volume, coupure du son, pause, piste, position, 26 radios et arrêt automatique de chaque enceinte ; 20 podcasts ; titre ou artiste joué par Spotify ou YouTube Music. L'arrêt automatique fonctionne tant qu'OverDomo est ouvert.
 - **Lumière** : lampes rangées par pièce, avec intensité et couleur dans **Réglages**. Une lampe qui ne gère pas la couleur ignore ce réglage.
 - **Autres** : climatiseurs (température, mode), télévisions et prises.
 
@@ -68,8 +68,8 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 - Les états sont lus à l'ouverture d'un onglet et avec **Actualiser les états**, pas en continu : Google limite le nombre de demandes par jour.
 - Google ne dit pas quelles lampes gèrent l'intensité ou la couleur : les réglages sont proposés pour toutes.
 - Alarmes, égaliseur, Bluetooth et Ne pas déranger des enceintes restent réservés à l'application Google Home.
-- Lancer un titre ou un artiste précis sur l'enceinte demande un abonnement YouTube Premium : la recherche s'ouvre donc dans le navigateur. Avec Chrome, le menu ⋮ puis « Caster » envoie le son à une enceinte.
-- Les routines et la musique (Spotify, YouTube Music…) ne se lancent pas par cette API. Une musique déjà lancée peut être pilotée.
+- Sans abonnement Premium, Spotify et YouTube Music jouent une station dans le style du titre ou de l'artiste demandé, pas forcément le titre exact. Le service doit être associé dans l'application Google Home.
+- Les routines ne se lancent pas par cette API.
 - Google remplace l'Assistant par Gemini. Aucune date d'arrêt n'a été trouvée pour cette API en décembre 2026, mais elle pourrait fermer.
 
 ## Données

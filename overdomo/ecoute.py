@@ -1,7 +1,6 @@
 """Radios et podcasts gratuits proposés pour les enceintes."""
 
 from email.utils import parsedate_to_datetime
-from urllib.parse import quote
 from xml.etree.ElementTree import ParseError, XMLPullParser
 
 import requests
@@ -66,13 +65,14 @@ PODCASTS = {
     "Transfert": _AUDIOMEANS.format("f02d124c-01fa-4ddc-a6fe-9363f52c58bc"),
     "Un jour dans l'histoire (RTBF)": _AUDIOMEANS.format("6fb5b06a-59ac-473f-a5a7-e4ed3b568346"),
 }
+SERVICES = ("Spotify", "YouTube Music")
 EPISODES = 20
 _TAILLE_MAX = 5_000_000
 
 
-def recherche_youtube(texte: str) -> str:
-    """Page de résultats : Google réserve le choix d'un titre sur l'enceinte aux abonnés Premium."""
-    return "https://music.youtube.com/search?q=" + quote(" ".join(texte.split()), safe="")
+def demande_musique(texte: str, service: str, enceinte: str) -> str:
+    """Phrase pour l'Assistant, qui lance lui-même le service sur l'enceinte."""
+    return f"joue {' '.join(texte.split())} sur {service} sur {enceinte}"
 
 
 def _episode(item) -> dict | None:

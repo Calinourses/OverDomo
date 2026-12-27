@@ -302,15 +302,20 @@ class TestFenetre(unittest.TestCase):
         self.f._actualiser()
         return self.f._lignes["u1"], self.f._lignes["u2"]
 
-    def test_recherche_musique(self):
-        l, _ = self.deux_enceintes()
-        with patch("overdomo.fenetre.webbrowser.open") as ouvrir:
-            l["youtube"].invoke()
-            ouvrir.assert_not_called()
-            l["musique"].insert(0, " Noir Désir & AC/DC ")
-            l["youtube"].invoke()
-            ouvrir.assert_called_once_with("https://music.youtube.com/search?q=Noir%20D%C3%A9sir%20%26%20AC%2FDC")
-        self.assertIn("Salon", self.f.message.cget("text"))
+    def test_musique_sur_l_enceinte(self):
+        _, cuisine = self.deux_enceintes()
+        self.attendre(lambda: self.assistant.dire.called)  # lecture des états à l'ouverture
+        self.assistant.dire.reset_mock()
+        cuisine["Spotify"].invoke()
+        self.assistant.dire.assert_not_called()
+        cuisine["musique"].insert(0, " Rick  Astley ")
+        demande = "joue Rick Astley sur YouTube Music sur Cuisine"
+        for reponse, attendu in (("Je la lance sur Cuisine…", "Je la lance"), ("", "pas répondu")):
+            self.reponses[demande] = reponse
+            cuisine["YouTube Music"].invoke()
+            self.attendre(lambda: attendu in self.f.message.cget("text"))
+            self.assistant.dire.assert_called_with(demande)
+            self.attendre(lambda: cuisine["YouTube Music"].cget("state") == "normal")
 
     def test_podcast_par_enceinte(self):
         salon, cuisine = self.deux_enceintes()
