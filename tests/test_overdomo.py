@@ -85,6 +85,25 @@ class TestAppareils(unittest.TestCase):
         self.assertEqual(ap.phrase("Clim", "temperature", 22.5), "règle Clim sur 22,5 degrés")
         self.assertEqual(ap.phrase("Clim", "temperature", 21.0), "règle Clim sur 21 degrés")
 
+    def test_compter(self):
+        """Réponses réelles de Google, noms changés."""
+        for reponse, attendu in (
+            ("7 appareils sont allumés. 26 appareils sont éteints, Je ne trouve pas Scène du soir 1, Télé A ou Télé B pour "
+             "l'instant. Et Excusez-moi, 9 lumières ne sont pas disponibles actuellement.", 45),
+            ("24 lumières sont éteintes", 24), ("6 prises connectées sont allumées.", 6),
+            ("Lit bas et Divan sont allumés. Et 22 lumières sont éteintes", 24),
+            ("Clim A est allumé. Et Clim B et Clim C sont éteints", 3),
+            ("Prise 4, Prise 2, Prise 3 et Prise 1 sont allumés.", 4), ("Prise 1 est allumé.", 1),
+            ("Une lumière est allumée. Et 23 lumières sont éteintes", 24),
+            ("", None), ("Malheureusement, cet appareil n'a pas encore été configuré.", None)):
+            self.assertEqual(ap.compter(reponse), attendu, reponse)
+
+    def test_nouveautes(self):
+        a = {"total": 45, ap.LUMIERE: 24, ap.PRISE: 6}
+        self.assertEqual(ap.nouveautes(a, a), "")
+        self.assertEqual(ap.nouveautes(a, {**a, "total": 46, ap.LUMIERE: 25}), "1 nouvel appareil détecté (1 lampe).")
+        self.assertEqual(ap.nouveautes(a, {"total": 48, ap.LUMIERE: 26}), "3 nouveaux appareils détectés (2 lampes).")
+
     def test_etats(self):
         """Réponses réelles de Google, noms changés."""
         e = ap.lire_etat("Le chauffage est réglé sur 22,5 degrés, avec une température actuelle de 25 degrés.")
@@ -274,6 +293,24 @@ class TestFenetre(unittest.TestCase):
         self.f.b_google.invoke()
         self.attendre(lambda: not self.f.c_google.winfo_manager() and self.assistant.dire.called)
 
+    def test_nouvel_appareil(self):
+        self.reponses.update({ap.COMPTAGES["total"]: "5 appareils sont éteints", ap.COMPTAGES[ap.PRISE]: "1 prise est allumée"})
+        self.f._verifier_appareils()
+        self.attendre(lambda: config.charger()["comptes"].get("total") == 5)  # premier comptage : rien à signaler
+        self.assertIsNone(self.f._nouveaux)
+        self.reponses.update({ap.COMPTAGES["total"]: "6 appareils sont éteints", ap.COMPTAGES[ap.PRISE]: "2 prises sont allumées"})
+        self.f._verifier_appareils()
+        self.attendre(lambda: self.f.c_nouveaux.winfo_manager())
+        self.assertEqual(self.f.l_nouveaux.cget("text"), "1 nouvel appareil détecté (1 prise).")
+        dict(self.boutons(self.f.c_nouveaux))["Ignorer"].invoke()
+        self.attendre(lambda: not self.f.c_nouveaux.winfo_manager())
+        self.assertEqual(config.charger()["comptes"]["total"], 6)
+        self.reponses[ap.COMPTAGES["total"]] = "4 appareils sont éteints"
+        self.assistant.dire.reset_mock()
+        self.f._verifier_appareils()
+        self.attendre(lambda: self.assistant.dire.called)
+        self.assertEqual(config.charger()["comptes"]["total"], 6)
+
     def test_sans_appareil(self):
         config.enregistrer(config.DEFAUT)
         self.f._construire()
@@ -344,6 +381,13 @@ class TestFenetre(unittest.TestCase):
                 self.f.update()
                 time.sleep(0.01)
         self.assertEqual(cuisine["episodes"], {})
+
+    def test_long_titre_entier(self):
+        titre = "Un artiste au nom interminable · Un titre vraiment très long qui dépasse largement la ligne " * 2
+        self.enceintes.lister.return_value[0]["titre"] = titre
+        self.f._aller("Son")
+        self.f._actualiser()
+        self.assertIn(titre, self.f._lignes["u1"]["infos"].cget("text"))
 
     def test_reglages_enceinte(self):
         self.f._aller("Son")

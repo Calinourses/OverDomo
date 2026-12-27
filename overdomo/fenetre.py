@@ -62,12 +62,14 @@ class Fenetre(ctk.CTk):
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
+        self._nouveaux = None  # (phrase, comptes) si des appareils sont apparus
         self._minuteurs = {}  # enceinte : heure de l'arrêt automatique
         self.title("OverDomo")
         self.iconbitmap(str(ICONE))
         self.geometry("860x800")
         self.minsize(780, 460)
         self._construire()
+        self.after(1000, self._verifier_appareils)
         self._boucle()
 
     # --- Tâches en arrière-plan : la fenêtre ne se fige jamais ---
@@ -187,6 +189,12 @@ class Fenetre(ctk.CTk):
         self.l_google.pack(side="left", padx=12, pady=10)
         self.b_google = self._bouton(self.c_google, "Connecter Google", self._connecter, True, width=140)
         self.b_google.pack(side="right", padx=12, pady=10)
+        self.c_nouveaux = self._cadre(self.avis, t.actif)
+        self.l_nouveaux = self._texte(self.c_nouveaux)
+        self.l_nouveaux.pack(side="left", padx=12, pady=10)
+        self._bouton(self.c_nouveaux, "Mettre à jour la liste", self._fenetre_import, True, width=160
+                     ).pack(side="right", padx=12, pady=10)
+        self._bouton(self.c_nouveaux, "Ignorer", self._ignorer_nouveaux, width=84).pack(side="right", pady=10)
         self.c_maj = self._cadre(self.avis, t.actif)
         self.l_maj = self._texte(self.c_maj)
         self.l_maj.pack(side="left", padx=12, pady=10)
@@ -340,8 +348,15 @@ class Fenetre(ctk.CTk):
         cadre.pack(fill="x", padx=12, pady=10)
         haut = self._ligne(cadre)
         l = {"nom": self._texte(haut, gras=True), "infos": self._texte(haut, couleur=self.t.pale)}
-        l["nom"].pack(side="left")
+        l["nom"].pack(side="left", anchor="n")
+        l["infos"].configure(justify="left")
         l["infos"].pack(side="left", padx=12)
+
+        def ajuster(_=None):  # un long titre passe à la ligne au lieu d'être coupé
+            place = haut.winfo_width() - l["nom"].winfo_reqwidth()
+            l["infos"].configure(wraplength=max(200, place / ctk.ScalingTracker.get_widget_scaling(haut) - 30))
+
+        haut.bind("<Configure>", ajuster)
         l["commandes"] = bas = ctk.CTkFrame(cadre, fg_color="transparent")
 
         def commande(bouton, action, valeur=None):
@@ -415,10 +430,13 @@ class Fenetre(ctk.CTk):
                      if self.assistant.expire else "Connecte Google pour piloter les lumières et objets.")
         maj = self.maj.disponible
         self._montrer(self.c_maj, bool(maj))
+        self._montrer(self.c_nouveaux, bool(self._nouveaux))
+        if self._nouveaux:
+            self._ecrire(self.l_nouveaux, self._nouveaux[0])
         if maj and self.b_maj.cget("state") == "normal":
             self._ecrire(self.l_maj, f"La version {maj['version']} est disponible.")
         # Un cadre vide garderait sinon sa dernière hauteur.
-        if self.assistant.connecte() and not maj:
+        if self.assistant.connecte() and not maj and not self._nouveaux:
             self.avis.configure(height=1)
         self._surveiller_minuteurs()
         if "Son" in self._pages:
@@ -438,7 +456,7 @@ class Fenetre(ctk.CTk):
             infos = " : ".join(filter(None, (etat, e["titre"]))) if etat else "Inactive"
             l["nom_exact"] = e["nom"] or ""
             self._ecrire(l["nom"], court(e["nom"] or "Enceinte", 30))
-            self._ecrire(l["infos"], court(infos) if e["pret"] else "Connexion…")
+            self._ecrire(l["infos"], infos if e["pret"] else "Connexion…")
             self._montrer(l["commandes"], e["pret"], fill="x", pady=(6, 0))
             if not e["pret"]:
                 continue
@@ -642,6 +660,47 @@ class Fenetre(ctk.CTk):
 
         self.tache(lire, bouton, lambda _: bouton and self.dire("États à jour."))
 
+    # --- Nouveaux appareils ---
+
+    def _verifier_appareils(self):
+        """À chaque démarrage, compare le nombre d'appareils de Google à celui déjà connu."""
+        if not self._appareils or not self.assistant.connecte():
+            return
+        anciens = config.charger()["comptes"]
+
+        def compter(*genres):
+            comptes = {g: ap.compter(self.assistant.dire(ap.COMPTAGES[g])) for g in genres}
+            return {g: n for g, n in comptes.items() if n}
+
+        def chercher():
+            try:
+                actuels = compter("total")
+                if "total" not in actuels or actuels["total"] <= anciens.get("total", 0):
+                    return None
+                # Premier comptage, ou hausse : on recompte tout pour écarter une réponse passagère.
+                complets = compter(*ap.COMPTAGES)
+                return complets if complets.get("total") == actuels["total"] else None
+            except OverDomoError:
+                return None  # hors ligne ou reconnexion à faire : on revérifiera au prochain démarrage
+
+        def fini(comptes):
+            if comptes is None:
+                return
+            if anciens:
+                self._nouveaux = ap.nouveautes(anciens, comptes), comptes
+            else:
+                self._retenir(comptes)
+
+        self.tache(chercher, fini=fini)
+
+    @staticmethod
+    def _retenir(comptes):
+        config.enregistrer({**config.charger(), "comptes": comptes})
+
+    def _ignorer_nouveaux(self):
+        self._retenir(self._nouveaux[1])
+        self._nouveaux = None
+
     # --- Actions ---
 
     def _google(self, texte, bouton, appareils, allume=None):
@@ -679,6 +738,7 @@ class Fenetre(ctk.CTk):
             self.dire("Google est connecté.")
             self._lus.clear()
             self._aller(self._onglet)
+            self._verifier_appareils()
 
         self.dire("Autorise OverDomo dans la page Google qui s'ouvre.")
         self.tache(self.assistant.connecter, self.b_google, reussi)
@@ -708,14 +768,16 @@ class Fenetre(ctk.CTk):
         fenetre.destroy()
         try:
             appareils = ap.lire_page(Path(chemin).read_text(encoding="utf-8", errors="replace"))
-            config.enregistrer({**config.charger(), "appareils": appareils})
+            config.enregistrer({**config.charger(), "appareils": appareils, "comptes": {}})
         except OSError as e:
             return self.dire(f"Fichier illisible : {e}", erreur=True)
         except OverDomoError as e:
             return self.dire(str(e), erreur=True)
         self._etats.clear()
         self._lus.clear()
+        self._nouveaux = None
         self._construire()
+        self._verifier_appareils()
         self.dire(f"{len(appareils)} appareils récupérés.")
 
     def _changer_theme(self, nom):

@@ -149,3 +149,48 @@ def lire_lumieres(reponse: str, noms: list[str]) -> dict[str, bool]:
     if compte_eteint and not compte_allume:
         etats = {nom: etats.get(nom, False) for nom in noms}
     return etats
+
+
+# Google ne donne pas la liste des appareils, mais il les compte.
+COMPTAGES = {
+    "total": "est-ce que l'appareil est allumé ?",
+    LUMIERE: "est-ce que la lumière est allumée ?",
+    PRISE: "est-ce que la prise est allumée ?",
+    CLIM: "est-ce que la climatisation est allumée ?"}
+_GENRES = {LUMIERE: ("lampe", "lampes"), PRISE: ("prise", "prises"), CLIM: ("climatiseur", "climatiseurs")}
+
+
+def compter(reponse: str) -> int | None:
+    """Total des appareils d'une réponse, qu'ils soient comptés ou nommés, joignables ou non."""
+    total = 0
+
+    def nombre(m):
+        nonlocal total
+        total += int(m[1]) if m[1].isdigit() else 1
+        return ""
+
+    def noms(m):
+        nonlocal total
+        total += len(re.split(r", | et | ou ", m[1]))
+        return ""
+
+    etat = r"(?:sont|est|ne sont|n'est) (?:allumé|éteint|activé|désactivé|pas disponible)\w*(?: actuellement)?"
+    reste = re.sub(rf"(?i)(?<!\w)(\d+|une?) [a-zà-ÿ]+(?: [a-zà-ÿ]+)? {etat}", nombre, reponse)
+    reste = re.sub(r"(?i)je ne trouve pas (.+?) pour l'instant", noms, reste)
+    for phrase_ in re.split(r"\.\s*", reste):
+        re.sub(rf"(?i)^[\s,]*(?:et )?(?:excusez-moi, )?(.+?) {etat}", noms, phrase_)
+    return total or None
+
+
+def nouveautes(anciens: dict, actuels: dict) -> str:
+    """Phrase décrivant les appareils apparus depuis le dernier comptage, vide s'il n'y en a pas."""
+    ajout = actuels["total"] - anciens["total"]
+    if ajout <= 0:
+        return ""
+    details = []
+    for genre, mots in _GENRES.items():
+        n = actuels.get(genre, 0) - anciens.get(genre, actuels.get(genre, 0))
+        if n > 0:
+            details.append(f"{n} {mots[n > 1]}")
+    texte = "1 nouvel appareil détecté" if ajout == 1 else f"{ajout} nouveaux appareils détectés"
+    return texte + (f" ({', '.join(details)})" if details else "") + "."

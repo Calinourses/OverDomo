@@ -14,6 +14,8 @@ DEFAUT = {
     "theme": "Iron Man",
     # Rempli par l'import depuis Google Home : nom, piece, type, hors_ligne.
     "appareils": [],
+    # Nombre d'appareils annoncé par Google, pour repérer les nouveaux.
+    "comptes": {},
 }
 
 
