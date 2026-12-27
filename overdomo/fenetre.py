@@ -1423,20 +1423,20 @@ class Fenetre(ctk.CTk):
 
         def un(a):
             question = "etat_clim" if a["type"] == ap.CLIM else "etat"
-            reponse = self._insister(ap.phrase(ap.nom_parle(a, self._pieces), question))
+            reponse = self.assistant.dire(ap.phrase(ap.nom_parle(a, self._pieces), question))
             if reponse:
                 publier({self._cle(a): ap.lire_etat(reponse)})
-            return bool(reponse)
+            return [] if reponse else [a]
 
         def lire():
             autres = [a for a in restants if a["type"] not in ap.RESUMES]
             # Les questions générales et les autres appareils partent ensemble.
             lots = self._chacun(lambda x: resume(x) if isinstance(x, str) else un(x), [*ap.RESUMES, *autres])
-            repondu = [r for r in lots if isinstance(r, bool)]
-            restes = [a for lot in lots if isinstance(lot, list) for a in lot]
-            if len(restes) == len(restants) - len(autres) and not any(repondu):
+            muets = [a for lot in lots for a in lot]
+            if len(muets) == len(restants):  # rien du tout : inutile d'user la limite du jour à insister
                 self._verifier_silence()
-            self._chacun(un, restes)
+            encore = [a for lot in self._chacun(un, muets) for a in lot]
+            self._chacun(un, [a for a in encore if a["type"] in ap.RESUMES])  # les autres ont déjà eu deux essais
 
         self.tache(lire, bouton, lambda _: bouton and self.dire("États à jour."))
 

@@ -201,5 +201,7 @@ class Assistant:
         if e.code() == codes.PERMISSION_DENIED:
             return "Google refuse l'accès : active « Google Assistant API » dans ton projet Google Cloud."
         if e.code() == codes.RESOURCE_EXHAUSTED:
-            return "Trop de commandes envoyées à Google. Réessaie un peu plus tard."
+            if "PerDay" in (e.details() or ""):
+                return "Limite de Google atteinte pour aujourd'hui (500 demandes). Il répondra de nouveau vers 9 h du matin."
+            return "Trop de commandes envoyées à Google. Réessaie dans une minute."
         return f"Google Assistant a échoué : {e.details()}"

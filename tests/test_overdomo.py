@@ -1161,6 +1161,32 @@ class TestFenetre(unittest.TestCase):
                 self.attendre(lambda: not salon._occupe)
                 self.assertEqual(self.f._playlists, {})
 
+    def test_silence_econome(self):
+        """Quand Google se tait partout, chaque appareil n'est demandé qu'une fois ; un oubli isolé est redemandé."""
+        self.f._verifier_appareils = lambda: None  # pas d'autre lecture pendant le test
+        self.f._aller("Réglages")
+        a = self.appareil("Clim")
+        question = ap.phrase(ap.nom_parle(a, self.f._pieces), "etat_clim")
+        for reponses, attendu in (([], 1), (["", "La clim est allumée"], 2)):
+            suite = iter(reponses)
+            self.assistant.dire.reset_mock()
+            self.messages.clear()
+            self.assistant.dire.side_effect = lambda q, langue=None: (
+                next(suite, "") if q == question else "Sapin est allumé" if reponses and q != question else "")
+            self.f._lire_etats("Autres", self.f.b_google)
+            self.attendre(lambda: self.f.b_google.cget("state") == "normal")
+            self.assertEqual(self.dits().count((question,)), attendu)
+
+    def test_limite_du_jour(self):
+        class Limite(grpc.RpcError):
+            def code(self):
+                return grpc.StatusCode.RESOURCE_EXHAUSTED
+
+        for details, attendu in (("limit 'ConverseRequestsPerDayPerProject'", "9 h"), ("PerMinute", "une minute"), (None, "une minute")):
+            e = Limite()
+            e.details = lambda: details
+            self.assertIn(attendu, Assistant("fr-FR")._expliquer(e, grpc.StatusCode))
+
     def test_playlist_refusee(self):
         self.deux_enceintes()
         titres = [{**annuaires._choix("titre", f"T{i}", ident=i), "artiste": "A", "artiste_id": 1} for i in range(9)]
