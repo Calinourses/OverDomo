@@ -15,6 +15,7 @@ from . import config
 POLICE, ICONES = "Segoe UI", "Segoe MDL2 Assets"
 SON, LAMPE, ROUAGE, TELE, MAISON = "\ue767", "\uea80", "\ue713", "\ue7f4", "\ue80f"
 REGLER, CHEVRON, CRAYON = "\ue9e9", "\ue76c", "\ue70f"
+LECTURE, RADIO, MICRO, ETOILE, ETOILE_PLEINE, RETOUR = "\ue768", "\uec05", "\ue720", "\ue734", "\ue735", "\ue76b"
 PRISE, CLIM = "prise", "clim"  # absentes de la police : dessinées
 F = 3  # dessiné plus grand puis réduit, pour des bords lisses
 
@@ -609,6 +610,138 @@ class Tableau(_Toile):
             self.create_oval(x + 3 * s, y - 4 * s, x + 11 * s, y + 4 * s, fill=couleur, outline="", tags="dessin")
             self.create_text(x + 20 * s, y, text=raccourcir(texte, fonte, fin - x - 24 * s), anchor="w", font=fonte,
                              fill=self.theme.texte, tags="dessin")
+
+
+class Choix(_Toile):
+    """Sections de cases à cliquer, sur autant de rangées que la place le permet ; ‹ et › montrent la suite.
+
+    Section : titre, cases, et si besoin aide (texte quand elle est vide), colonnes, retour (vrai : ‹ devant le titre).
+    Case : icone, nom, detail, etoile (vrai, faux ou None), fleche, et valeur, transmise à agir(action, valeur).
+    Actions : "lancer", "etoile", "ouvrir", "retour", et "survol" avec un nom trop long pour sa case, ou None.
+    """
+
+    RANGEE, TITRE = 42, 26
+
+    def __init__(self, parent, theme, agir):
+        super().__init__(parent, theme, 100)  # le minimum ; elle prend ensuite toute la place libre
+        self._agir, self._sections, self._pages, self._zones, self._survol = agir, [], [], [], None
+        self._coupes, self._annonce = {}, None  # noms trop longs, et celui qui est montré ailleurs en entier
+        self.bind("<Motion>", lambda e: self._survoler(self._zone(e.x, e.y)))
+        self.bind("<Leave>", lambda _: self._survoler(None))
+        self.bind("<ButtonRelease-1>", self._clic)
+
+    def montrer(self, sections, debut=True):
+        """debut=False garde la page affichée, par exemple quand seule une étoile change."""
+        if sections != self._sections:
+            self._pages = [0] * len(sections) if debut or len(sections) != len(self._pages) else self._pages
+            self._sections = sections
+            self.peindre()
+
+    def _zone(self, x, y):
+        return next((z[4:] for z in reversed(self._zones) if z[0] <= x < z[2] and z[1] <= y < z[3]), None)
+
+    def _survoler(self, zone):
+        if zone != self._survol:
+            self._survol = zone
+            self.configure(cursor="hand2" if zone else "")
+            self.peindre()
+            nom = self._coupes.get(zone[1:]) if zone and zone[0] != "page" else None
+            if nom != self._annonce:
+                self._annonce = nom
+                self._agir("survol", nom)
+
+    def _clic(self, e):
+        action, i, k = self._zone(e.x, e.y) or (None, 0, 0)
+        if action == "page":
+            self._pages[i] += k
+            self.peindre()
+        elif action:
+            self._agir(action, self._sections[i]["cases"][k]["valeur"] if action != "retour" else None)
+
+    def _rangees(self, w, h):
+        """Colonnes et rangées de chaque section : la première ne prend pas plus de la moitié si l'autre en a besoin."""
+        s = self.s
+        libres = max(len(self._sections), int((h - self.TITRE * s * len(self._sections)) // (self.RANGEE * s)))
+        colonnes = [x.get("colonnes") or max(2, int(w // (265 * s))) for x in self._sections]
+        besoins = [max(1, -(-len(x["cases"]) // c)) for x, c in zip(self._sections, colonnes)]
+        if len(besoins) == 2:
+            premiere = min(besoins[0], max(libres // 2, libres - besoins[1]))
+            besoins = [premiere, min(besoins[1], libres - premiere)]
+        return zip(colonnes, [min(b, libres) for b in besoins])
+
+    def dessiner(self, w, h):
+        t, s = self.theme, self.s
+        self._zones, self._images, self._coupes, y = [], {}, {}, 0
+        gras, petit = police(self, 13 * s, True), police(self, 12 * s)
+        for i, (section, (colonnes, rangees)) in enumerate(zip(self._sections, self._rangees(w, h))):
+            cases, par_page, milieu = section["cases"], colonnes * rangees, y + self.TITRE * s / 2 - 2 * s
+            pages = max(1, -(-len(cases) // par_page))
+            page = self._pages[i] = min(self._pages[i], pages - 1)
+            x, fin = 2 * s, w - 2 * s
+            if pages > 1:
+                for texte, pas in ((CHEVRON, 1), (f"{page + 1} / {pages}", 0), (RETOUR, -1)):
+                    if not pas:
+                        self.create_text(fin - 24 * s, milieu, text=texte, font=petit, fill=t.pale, tags="dessin")
+                        fin -= 48 * s
+                        continue
+                    actif = 0 <= page + pas < pages
+                    zone = ("page", i, pas)
+                    dessiner_icone(self, fin - 12 * s, milieu, 13 * s, texte, t.melange(t.pale, 0.35) if not actif
+                                   else t.texte if self._survol == zone else t.titre)
+                    if actif:
+                        self._zones.append((fin - 26 * s, y, fin + 2 * s, y + self.TITRE * s, *zone))
+                    fin -= 26 * s
+            if section.get("retour"):
+                zone = ("retour", i, 0)
+                dessiner_icone(self, x + 7 * s, milieu, 13 * s, RETOUR, t.texte if self._survol == zone else t.titre)
+                self._zones.append((0, y, fin, y + self.TITRE * s, *zone))
+                x += 22 * s
+            self.create_text(x, milieu, text=raccourcir(section["titre"], gras, fin - x - 8 * s), anchor="w", font=gras,
+                             fill=t.titre, tags="dessin")
+            y += self.TITRE * s
+            if not cases:
+                self.create_text(2 * s, y + 4 * s, text=section.get("aide", ""), anchor="nw", font=petit, fill=t.pale,
+                                 width=w - 4 * s, tags="dessin")
+            largeur = (w - 8 * s * (colonnes - 1)) / colonnes
+            for n, case in enumerate(cases[page * par_page:(page + 1) * par_page]):
+                self._case(i, page * par_page + n, case, n % colonnes * (largeur + 8 * s),
+                           y + n // colonnes * self.RANGEE * s, largeur, (self.RANGEE - 6) * s)
+            y += self.RANGEE * s * rangees
+
+    def _case(self, i, k, case, x, y, w, h):
+        t, s = self.theme, self.s
+        survol = self._survol[0] if self._survol and self._survol[1:] == (i, k) and self._survol[0] != "page" else None
+        if survol not in self._images:
+            fond = t.melange(t.bordure, 0.55 if survol else 0.3)
+            self._images[survol] = ImageTk.PhotoImage(image_bouton(
+                round(w), round(h), self.cget("bg"), fond, fond, t.melange(t.titre, 0.7 if survol else 0.3)), master=self)
+        self.create_image(x, y, image=self._images[survol], anchor="nw", tags="dessin")
+        milieu, droite = y + h / 2, x + w
+        self._zones.append((x, y, droite, y + h, "lancer", i, k))
+        dessiner_icone(self, x + 22 * s, milieu, 16 * s, LECTURE if survol == "lancer" else case["icone"], t.titre)
+        for action, icone, visible in (("ouvrir", CHEVRON, case.get("fleche")),
+                                       ("etoile", ETOILE_PLEINE if case.get("etoile") else ETOILE, case.get("etoile") is not None)):
+            if visible:
+                dessiner_icone(self, droite - 18 * s, milieu, 15 * s, icone, t.texte if survol == action else t.titre
+                               if action == "ouvrir" or case["etoile"] else t.pale)
+                droite -= 32 * s
+                self._zones.append((droite, y, droite + 32 * s, y + h, action, i, k))
+        x, place = x + 42 * s, droite - x - 48 * s
+        gras, petit = police(self, 13 * s, True), police(self, 12 * s)
+        nom = case["nom"]
+        if gras.measure(nom) <= place:
+            self.create_text(x, milieu - 8 * s, text=nom, anchor="w", font=gras, fill=t.texte, tags="dessin")
+            self.create_text(x, milieu + 9 * s, text=raccourcir(case["detail"], petit, place), anchor="w", font=petit,
+                             fill=t.pale, tags="dessin")
+            return
+        # Un nom trop long prend aussi la ligne du détail.
+        gras, mots = police(self, 12 * s, True), nom.split()
+        n = next((n for n in range(len(mots) - 1, 0, -1) if gras.measure(" ".join(mots[:n])) <= place), 1)
+        if max(gras.measure(" ".join(mots[:n])), gras.measure(" ".join(mots[n:]))) > place:
+            self._coupes[i, k] = nom
+        for dy, ligne in ((-8, " ".join(mots[:n])), (8, " ".join(mots[n:]))):
+            self.create_text(x, milieu + dy * s, text=raccourcir(ligne, gras, place), anchor="w", font=gras, fill=t.texte,
+                             tags="dessin")
 
 
 class Medaillon(tkinter.Canvas):

@@ -13,6 +13,7 @@ import customtkinter as ctk
 from . import VERSION, OverDomoError, config, ecoute
 from . import appareils as ap
 from . import dessin
+from .recherche import Recherche
 from .themes import DEFAUT, THEMES
 
 ICONE = Path(__file__).with_name("icone.ico")
@@ -196,6 +197,13 @@ class Fenetre(ctk.CTk):
         liste.bind("<FocusIn>", lambda e: e.widget.after_idle(e.widget.select_range, 0, "end"))
         return liste
 
+    def _entree(self, parent, invite=None):
+        t = self.t
+        return ctk.CTkEntry(
+            parent, height=34, corner_radius=4, border_width=1, font=(POLICE, 13), text_color=t.texte,
+            fg_color=t.melange(t.bordure, 0.4), border_color=t.bordure, placeholder_text=invite,
+            placeholder_text_color=t.pale)
+
     def _curseur(self, parent, envoyer, mini=0):
         t = self.t
         return Curseur(parent, envoyer, mini, fg_color=t.bordure, progress_color=t.actif,
@@ -220,7 +228,8 @@ class Fenetre(ctk.CTk):
         self.configure(fg_color=t.fond)
         for enfant in self.winfo_children():
             enfant.destroy()
-        self._radios = {nom: {"nom": nom, "url": url} for nom, url in ecoute.RADIOS.items()}
+        self.favoris, self.suggestions = c["favoris"], None
+        self._recherches, self._gouts = [], None  # favoris dont on a, ou dont on attend, les suggestions
         self._appareils = [{"piece": "Mes appareils", "type": ap.LUMIERE, "hors_ligne": False, **a}
                            for a in c["appareils"]]
         self._pieces = {ap.chez_google(a, "piece") for a in self._appareils}
@@ -319,9 +328,9 @@ class Fenetre(ctk.CTk):
             self.l_recherche = self._texte(
                 page, "Recherche en cours… Le PC doit être sur le même réseau que l'enceinte.", self.t.pale)
             self.l_recherche.pack(fill="x", pady=12)
-            self.c_panneau = self._ligne(page, pady=(12, 0))
+            self.c_panneau = ctk.CTkFrame(page, fg_color="transparent")
+            self.c_panneau.pack(fill="both", expand=True, pady=(12, 0))
             self.l_absentes = self._texte(page, couleur=self.t.pale, taille=12)
-            self.l_absentes.pack(side="bottom", fill="x")
         self._page_enceintes.pack(fill="both", expand=True)
 
     def _panneau(self, parent):
@@ -335,7 +344,7 @@ class Fenetre(ctk.CTk):
         self._enceinte = ident
         for i, l in self._lignes.items():
             l["tuile"].montrer(choisie=i == ident)
-            self._montrer(l["panneau"], i == ident, fill="x")
+            self._montrer(l["panneau"], i == ident, fill="both", expand=True)
 
     def _ajouter_tuile(self, l, ident, icone, nom, detail=""):
         l["tuile"] = dessin.Tuile(self.c_tuiles, self.t, icone, nom, detail, lambda: self._choisir_enceinte(ident))
@@ -356,97 +365,59 @@ class Fenetre(ctk.CTk):
 
     def _creer_toutes(self):
         cadre, p = self._panneau(self.c_panneau)
-        self._texte(p, "Toutes les enceintes", gras=True, taille=16).pack(fill="x", pady=(0, 12))
         ligne = self._ligne(p)
+        self._texte(ligne, "Toutes les enceintes", gras=True, taille=16).pack(side="left")
+        self._texte(ligne, "Le même choix se lance partout.", self.t.pale).pack(side="left", padx=16)
         arret = self._bouton(ligne, "Tout arrêter", width=110)
-        arret.configure(command=lambda: self._partout(arret, "stop"))
-        arret.pack(side="right", padx=(8, 0))
-        lancer = self._bouton(ligne, "Lancer partout", principal=True, width=120)
-        radio = self._menu(ligne, list(self._radios), largeur=200)
-        lancer.configure(command=lambda: self._partout(lancer, "ecouter", self._radios[radio.get()]))
-        lancer.pack(side="right", padx=(8, 0))
-        radio.pack(side="left", fill="x", expand=True)
-        self._ajouter_tuile({"panneau": cadre}, TOUTES, dessin.MAISON, "Toutes", "Même radio")
+        arret.configure(command=lambda: self.tache(lambda: self._partout("stop"), arret))
+        arret.pack(side="right")
+        recherche = self._chercher(p, lambda media: self._partout("ecouter", media))
+        self._ajouter_tuile({"panneau": cadre, "recherche": recherche}, TOUTES, dessin.MAISON, "Toutes", "Même écoute")
 
-    def _ligne_ecoute(self, cadre, titre):
-        ligne = ctk.CTkFrame(cadre, fg_color="transparent")
-        if titre == "Radio":
-            ligne.pack(fill="x")
-        return ligne
+    # --- Favoris et suggestions, communs à toutes les enceintes ---
 
-    def _lignes_ecoute(self, cadre, l, commande):
-        """Radio, podcasts et musique, propres à chaque enceinte."""
-        t = self.t
-        choix = ctk.CTkSegmentedButton(
-            cadre, values=["Radio", "Podcast", "Musique"], height=34, corner_radius=4, border_width=1,
-            fg_color=t.bordure, selected_color=t.melange(t.action, 0.6), selected_hover_color=t.melange(t.action, 0.8),
-            unselected_color=t.panneau, unselected_hover_color=t.bordure, text_color=t.texte, font=(POLICE, 13))
-        choix.set("Radio")
-        choix.pack(fill="x", pady=(0, 10))
-        ligne = radio = self._ligne_ecoute(cadre, "Radio")
-        l["lancer"] = self._bouton(ligne, "Lancer", width=76)
-        l["radio"] = self._liste(ligne, [*self._radios, *ecoute.RADIOS_GOOGLE], largeur=190)
+    def _chercher(self, parent, lancer, enceinte=None):
+        recherche = Recherche(parent, self, lancer, enceinte)
+        recherche.pack(side="bottom", fill="both", expand=True, pady=(12, 0))  # sous les commandes, affichées plus tard
+        self._recherches.append(recherche)
+        self._suggerer()
+        return recherche
 
-        def lancer_radio(_=None):
-            nom = l["radio"].get().strip()
-            if nom in self._radios:
-                commande(l["lancer"], "ecouter", self._radios[nom])
-            elif nom:
-                self._demander(l, "lancer", ecoute.demande_radio(nom, l["nom_exact"]))
+    def est_favori(self, choix):
+        return ecoute.cle(choix) in map(ecoute.cle, self.favoris)
 
-        l["radio"].bind("<Return>", lancer_radio)
-        l["lancer"].configure(command=lancer_radio)
-        l["lancer"].pack(side="right", padx=(8, 0))
-        l["radio"].pack(side="left", fill="x", expand=True)
+    def basculer_favori(self, choix):
+        reste = [f for f in self.favoris if ecoute.cle(f) != ecoute.cle(choix)]
+        ajout = len(reste) == len(self.favoris)
+        self.favoris = [*reste, choix] if ajout else reste
+        config.enregistrer({**config.charger(), "favoris": self.favoris})
+        self.dire(f"{choix['nom']} est dans tes favoris." if ajout else f"{choix['nom']} n'est plus dans tes favoris.")
+        self._suggerer()
+        for recherche in self._recherches:
+            recherche.montrer(debut=False)
 
-        ligne = podcast = self._ligne_ecoute(cadre, "Podcast")
-        l["episodes"], l["emission"] = {}, None  # émission dont les épisodes sont affichés
-        l["podcast"] = self._liste(ligne, list(ecoute.PODCASTS), lambda nom: self._choisir_podcast(l, nom), 210)
-        l["podcast"].set("Choisis ou écris")
-        l["episode"] = self._menu(ligne, [""])
-        l["episode"].configure(state="disabled", dynamic_resizing=False)
-        l["episode"].set("Épisodes")
-        l["ecouter"] = self._bouton(ligne, "Chercher", width=84)
+    def _suggerer(self):
+        """Cherche des podcasts du style des favoris ; les anciens restent affichés en attendant."""
+        favoris = self.favoris
+        if self._gouts is not favoris:
+            self._gouts = favoris
 
-        def saisie(_=None):
-            l["ecouter"].configure(text="Lancer" if l["podcast"].get().strip() == l["emission"] else "Chercher")
+            def chercher():
+                try:
+                    return ecoute.suggestions(favoris)
+                except OverDomoError:
+                    return []
 
-        def lancer_podcast(_=None):
-            nom = l["podcast"].get().strip()
-            if nom == l["emission"]:
-                commande(l["ecouter"], "ecouter", l["episodes"][l["episode"].get()])
-            elif nom and nom != "Choisis ou écris":
-                self._choisir_podcast(l, nom)
+            def recues(suggestions):
+                if self._gouts is favoris:
+                    self.suggestions = suggestions
+                    for recherche in self._recherches:
+                        if recherche.winfo_exists():
+                            recherche.montrer(debut=False)
 
-        l["podcast"].bind("<KeyRelease>", saisie)
-        l["podcast"].bind("<Return>", lancer_podcast)
-        l["ecouter"].configure(command=lancer_podcast)
-        l["podcast"].pack(side="left")
-        l["ecouter"].pack(side="right", padx=(8, 0))
-        l["episode"].pack(side="left", fill="x", expand=True, padx=(8, 0))
+            self.tache(chercher, fini=recues)
 
-        musique = self._ligne_ecoute(cadre, "Musique")
-        lignes = {"Radio": radio, "Podcast": podcast, "Musique": musique}
-        choix.configure(command=lambda nom: [self._montrer(x, n == nom, fill="x") for n, x in lignes.items()])
-        self._texte(musique, "Sans Premium : une station dans le style demandé, pas forcément le titre exact.", t.pale,
-                    taille=12).pack(side="bottom", fill="x", pady=(4, 0))
-        ligne = self._ligne(musique)
-        l["musique"] = ctk.CTkEntry(
-            ligne, placeholder_text="Titre ou artiste", height=34, corner_radius=4, border_width=1,
-            fg_color=t.melange(t.bordure, 0.4), border_color=t.bordure, text_color=t.texte, placeholder_text_color=t.pale,
-            font=(POLICE, 13))
-        for service in reversed(ecoute.SERVICES):
-            l[service] = self._bouton(ligne, service, lambda s=service: self._jouer_musique(l, s), width=116)
-            l[service].pack(side="right", padx=(8, 0))
-        l["musique"].pack(side="left", fill="x", expand=True)
-
-    def _jouer_musique(self, l, service):
-        texte = l["musique"].get().strip()
-        if not texte:
-            return self.dire("Écris d'abord un titre ou un artiste.", erreur=True)
-        self._demander(l, service, ecoute.demande_musique(texte, service, l["nom_exact"]))
-
-    def _demander(self, l, bouton, phrase):
+    def demander(self, phrase, bouton):
         """Fait lancer une écoute par l'Assistant et affiche sa réponse."""
         def reussi(reponse):
             if reponse:
@@ -454,46 +425,7 @@ class Fenetre(ctk.CTk):
             self.dire("Google n'a pas répondu. Si rien ne démarre, réessaie.", erreur=True)
 
         self.dire("Je demande à Google…")
-        self.tache(lambda: self.assistant.dire(phrase), l[bouton], reussi)
-
-    def _choisir_podcast(self, l, nom):
-        """Affiche les épisodes d'une émission du menu, ou cherchée par son nom."""
-        l["episodes"], l["emission"] = {}, None
-        l["ecouter"].configure(state="disabled", text="Chercher")
-        l["episode"].configure(state="disabled")
-        l["episode"].set("Chargement…")
-
-        def recus(resultat):
-            # Le thème a pu changer, ou une autre émission être choisie entre-temps.
-            if not l["podcast"].winfo_exists():
-                return
-            l["ecouter"].configure(state="normal")
-            if l["podcast"].get().strip() != nom:
-                return
-            if isinstance(resultat, OverDomoError):
-                l["episode"].set("Indisponible")
-                return self.dire(str(resultat), erreur=True)
-            trouve, liste = resultat
-            for e in liste:
-                base = texte = court(f"{e['jour']}  {e['nom']}".strip(), 80)
-                n = 2
-                while texte in l["episodes"]:
-                    texte, n = f"{base} ({n})", n + 1
-                l["episodes"][texte] = e
-            l["emission"] = trouve.strip()
-            l["podcast"].set(l["emission"])
-            l["episode"].configure(values=list(l["episodes"]), state="normal")
-            l["episode"].set(next(iter(l["episodes"])))
-            l["ecouter"].configure(text="Lancer")
-
-        def lire():
-            try:
-                trouve, adresse = (nom, ecoute.PODCASTS[nom]) if nom in ecoute.PODCASTS else ecoute.chercher_podcast(nom)
-                return trouve, ecoute.episodes(adresse)
-            except OverDomoError as e:
-                return e
-
-        self.tache(lire, fini=recus)
+        self.tache(lambda: self.assistant.dire(phrase), bouton, reussi)
 
     def _creer_enceinte(self, ident):
         t = self.t
@@ -501,10 +433,14 @@ class Fenetre(ctk.CTk):
         haut = self._ligne(cadre)
         voyant = dessin.Voyant(haut, t)
         voyant.pack(side="right", anchor="n", pady=4)
+        minuteur = self._menu(haut, list(MINUTEURS), lambda m: self._programmer(ident, MINUTEURS[m]), 100)
+        minuteur.pack(side="right", anchor="n", padx=(8, 16))
+        reste = self._texte(haut, "Arrêt automatique", t.pale)
+        reste.pack(side="right", anchor="n", pady=3)
         textes = ctk.CTkFrame(haut, fg_color="transparent")
         textes.pack(side="left", fill="x", expand=True)
         l = {"nom": self._texte(textes, gras=True, taille=16), "infos": self._texte(textes, couleur=t.pale), "voyant": voyant,
-             "panneau": exterieur}
+             "panneau": exterieur, "minuteur": minuteur, "reste": reste}
         l["nom"].pack(fill="x")
         l["infos"].configure(justify="left")
         l["infos"].pack(fill="x")
@@ -542,14 +478,8 @@ class Fenetre(ctk.CTk):
         l["barre"] = self._curseur(lecture, lambda v: commande(None, "position", (l["duree"] or 0) * v / 100))
         l["temps"] = self._texte(lecture, couleur=self.t.pale)
 
-        # Réglages rapides.
-        reglages = self._ligne(cadre, side="bottom", pady=(14, 0))
-        ecoutes = self._ligne(cadre, side="bottom", pady=(16, 0))
-        self._lignes_ecoute(ecoutes, l, commande)
-        l["minuteur"] = self._menu(reglages, list(MINUTEURS), lambda m: self._programmer(ident, MINUTEURS[m]), 110)
-        l["minuteur"].pack(side="right")
-        l["reste"] = self._texte(reglages, "Arrêt automatique", self.t.pale)
-        l["reste"].pack(side="right", padx=8)
+        l["recherche"] = self._chercher(
+            cadre, lambda media: self.enceintes.commander(ident, "ecouter", media), lambda: l["nom_exact"])
         self._ajouter_tuile(l, ident, dessin.SON, "")
 
     def _programmer(self, ident, minutes):
@@ -566,14 +496,11 @@ class Fenetre(ctk.CTk):
                 self.tache(lambda i=ident: self.enceintes.commander(i, "stop"),
                            fini=lambda _: self.dire("Arrêt automatique de l'enceinte."))
 
-    def _partout(self, bouton, action, valeur=None):
-        """Même commande sur toutes les enceintes prêtes."""
-        def executer():
-            for e in self.enceintes.lister():
-                if e["pret"] and (action == "ecouter" or e["etat"] in ETATS):
-                    self.enceintes.commander(e["id"], action, valeur)
-
-        self.tache(executer, bouton)
+    def _partout(self, action, valeur=None):
+        """Même commande sur toutes les enceintes prêtes ; à appeler hors du fil graphique."""
+        for e in self.enceintes.lister():
+            if e["pret"] and (action == "ecouter" or e["etat"] in ETATS):
+                self.enceintes.commander(e["id"], action, valeur)
 
     # --- Actualisation ---
 
@@ -601,6 +528,7 @@ class Fenetre(ctk.CTk):
         vues = {(e["nom"] or "").lower() for e in enceintes}
         absentes = [a["nom"] for a in self._appareils if a["type"] == ap.ENCEINTE and a["nom"].lower() not in vues]
         self._ecrire(self.l_absentes, "Introuvable sur le réseau : " + ", ".join(absentes) if absentes else "")
+        self._montrer(self.l_absentes, bool(absentes), before=self.c_tuiles, side="bottom", fill="x")
         nouvelles = [e["id"] for e in enceintes if e["id"] not in self._lignes]
         for ident in nouvelles:
             self.l_recherche.pack_forget()
@@ -810,8 +738,7 @@ class Fenetre(ctk.CTk):
         return p, ligne
 
     def _champ(self, parent, valeur, valider):
-        champ = ctk.CTkEntry(parent, height=34, corner_radius=4, border_width=1, font=(POLICE, 13), text_color=self.t.texte,
-                             fg_color=self.t.melange(self.t.bordure, 0.4), border_color=self.t.bordure)
+        champ = self._entree(parent)
         champ.insert(0, valeur)
         champ.bind("<Return>", lambda _: valider())
         champ.pack(side="left", fill="x", expand=True)

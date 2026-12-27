@@ -30,7 +30,7 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 
 Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suivant** affiche les autres tuiles.
 
-- **Son** : choisis une enceinte en haut, puis règle le volume, la lecture, l'arrêt automatique, et lance une radio, un podcast ou une musique. **Toutes** lance la même radio partout ou arrête tout.
+- **Son** : choisis une enceinte en haut, puis règle le volume, la lecture et l'arrêt automatique. En dessous, cherche une radio, un podcast ou une musique. **Toutes** lance la même radio ou le même podcast partout, ou arrête tout.
 - **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce, et celui du haut toutes les lampes : il éteint tout si au moins une est allumée ; la flèche **›** montre ses lampes, et la flèche d'une lampe ouvre sa roue des couleurs, sa luminosité et son blanc. **Couleurs de la pièce** règle toutes les lampes allumées à la fois. Google n'accepte que des noms de couleurs : OverDomo envoie la teinte la plus proche parmi 36, ou parmi 8 si Google ne comprend pas le nom de la lampe en anglais.
 - **Autres** : climatiseurs, télévisions et prises. La flèche **›** ouvre les réglages d'un climatiseur ou d'une télévision.
 - **Réglages** : thème, image du menu, liste des appareils, vérification vocale et mises à jour.
@@ -38,6 +38,15 @@ Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suiv
 Un interrupteur au milieu veut dire que l'état est inconnu : le premier clic allume.
 
 L'interrupteur change dès le clic, sans attendre Google. La lampe suit environ deux secondes plus tard, le temps que Google réponde ; toutes celles d'une pièce sont commandées en même temps. Si Google refuse, l'interrupteur revient en arrière et un message dit pourquoi.
+
+## Chercher, garder, découvrir
+
+Dans **Son**, écris quelques lettres : les radios et podcasts apparaissent aussitôt, puis ceux de l'annuaire public d'Apple. Tu peux aussi écrire un style, comme « histoire », ou simplement « radio » ou « podcast ».
+
+- Un clic lance la radio, ou le dernier épisode du podcast. La flèche **›** montre ses 20 derniers épisodes. Entrée lance le premier résultat.
+- L'étoile ajoute aux favoris, communs à toutes les enceintes. Efface la recherche (Échap) pour les retrouver.
+- **Pour toi** propose des podcasts parmi les plus suivis en France dans les styles de tes favoris. Plus un style revient dans tes favoris, plus il est présent.
+- **Autre radio**, **Spotify** et **YouTube Music** demandent à Google de lancer ce que tu as écrit.
 
 ## Ranger, renommer, changer de pièce
 
@@ -105,7 +114,9 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 ## Données
 
-Réglages, liste des appareils et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La désinstallation ne les supprime pas. Ne partage ni `token.json` ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
+Ce que tu écris dans la recherche est envoyé à l'annuaire public de podcasts d'Apple, ainsi que les styles de tes favoris, sans compte ni nom.
+
+Réglages, favoris, liste des appareils et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La désinstallation ne les supprime pas. Ne partage ni `token.json` ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
 
 ## Tests
 

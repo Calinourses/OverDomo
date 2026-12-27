@@ -1,6 +1,10 @@
-"""Radios et podcasts gratuits proposés pour les enceintes."""
+"""Radios et podcasts gratuits proposés pour les enceintes : catalogue, recherche et suggestions."""
 
+import unicodedata
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from xml.etree.ElementTree import ParseError, XMLPullParser
 
 import requests
@@ -47,28 +51,36 @@ RADIOS_GOOGLE = ("Antipode", "Bel RTL", "Fun Radio Belgique", "LN Radio", "Nosta
 _FRANCE = "https://radiofrance-podcast.net/podcast09/rss_{}.xml"
 _AUDIOMEANS = "https://feeds.audiomeans.fr/feed/{}.xml"
 _ACAST = "https://feeds.acast.com/public/shows/{}"
+# Flux, numéro dans l'annuaire d'Apple, styles (le principal d'abord).
 PODCASTS = {
-    "Affaires sensibles": _FRANCE.format(13940),
-    "After Foot": "https://feeds.simplecast.com/VVMraBM_",
-    "Choses à savoir": _ACAST.format("66057de88268a800162cadf2"),
-    "Hondelatte raconte": _AUDIOMEANS.format("7773697e-dd5d-4650-808b-158712520883"),
-    "HugoDécrypte": _ACAST.format("95497e34-ecc2-596a-b910-bb3342918621"),
-    "Journal de 7 h (France)": _FRANCE.format(10055),
-    "Journal de 19 h (France)": _FRANCE.format(11736),
-    "L'Heure du crime": _AUDIOMEANS.format("de5ba943-e720-4988-a518-40404f231ff3"),
-    "La Science, CQFD": _FRANCE.format(14312),
-    "La Story": _ACAST.format("07b210dd-7af5-5b41-b04d-e4eb2a19e708"),
-    "La Terre au carré": _FRANCE.format(10212),
-    "Le Cours de l'histoire": _FRANCE.format(10076),
-    "Le Masque et la plume": _FRANCE.format(14007),
-    "LEGEND": _ACAST.format("646cbb0bb160e00011df3980"),
-    "Les Clés (RTBF)": _AUDIOMEANS.format("50a12f62-cf6f-45e5-ba82-43d7b79a40ef"),
-    "Les Grosses Têtes": _AUDIOMEANS.format("d7c6111b-04c1-46bc-b74c-d941a90d37fb"),
-    "Les Pieds sur terre": _FRANCE.format(10078),
-    "Silence on joue !": _ACAST.format("5b7ac427c6a58e726f576cff"),
-    "Transfert": _AUDIOMEANS.format("f02d124c-01fa-4ddc-a6fe-9363f52c58bc"),
-    "Un jour dans l'histoire (RTBF)": _AUDIOMEANS.format("6fb5b06a-59ac-473f-a5a7-e4ed3b568346"),
+    "Affaires sensibles": (_FRANCE.format(13940), 912451024, "1543 1324"),
+    "After Foot": ("https://feeds.simplecast.com/VVMraBM_", 140644703, "1546 1545 1489 1529"),
+    "Choses à savoir": (_ACAST.format("66057de88268a800162cadf2"), 1048372492, "1304 1324"),
+    "Hondelatte raconte": (_AUDIOMEANS.format("7773697e-dd5d-4650-808b-158712520883"), 1146402624, "1488 1489"),
+    "HugoDécrypte": (_ACAST.format("95497e34-ecc2-596a-b910-bb3342918621"), 1552365367, "1489"),
+    "Journal de 7 h (France)": (_FRANCE.format(10055), 137331381, "1526 1489"),
+    "Journal de 19 h (France)": (_FRANCE.format(11736), 418877476, "1489"),
+    "L'Heure du crime": (_AUDIOMEANS.format("de5ba943-e720-4988-a518-40404f231ff3"), 389542173, "1488"),
+    "La Science, CQFD": (_FRANCE.format(14312), 1134937775, "1533"),
+    "La Story": (_ACAST.format("07b210dd-7af5-5b41-b04d-e4eb2a19e708"), 1460685072, "1526 1489 1490"),
+    "La Terre au carré": (_FRANCE.format(10212), 294060079, "1537 1533"),
+    "Le Cours de l'histoire": (_FRANCE.format(10076), 390164336, "1487"),
+    "Le Masque et la plume": (_FRANCE.format(14007), 115156841, "1531 1489"),
+    "LEGEND": (_ACAST.format("646cbb0bb160e00011df3980"), 1691740320, "1489 1324"),
+    "Les Clés (RTBF)": (_AUDIOMEANS.format("50a12f62-cf6f-45e5-ba82-43d7b79a40ef"), 1409553727, "1530 1489 1324"),
+    "Les Grosses Têtes": (_AUDIOMEANS.format("d7c6111b-04c1-46bc-b74c-d941a90d37fb"), 369369012, "1531 1489 1303"),
+    "Les Pieds sur terre": (_FRANCE.format(10078), 160879442, "1324"),
+    "Silence on joue !": (_ACAST.format("5b7ac427c6a58e726f576cff"), 327230089, "1509 1502 1324"),
+    "Transfert": (_AUDIOMEANS.format("f02d124c-01fa-4ddc-a6fe-9363f52c58bc"), 1567870398, "1324"),
+    "Un jour dans l'histoire (RTBF)": (_AUDIOMEANS.format("6fb5b06a-59ac-473f-a5a7-e4ed3b568346"), 698140598, "1487"),
 }
+_STYLES = {
+    "1303": "Humour", "1304": "Éducation", "1310": "Musique", "1324": "Culture et société", "1487": "Histoire",
+    "1488": "Criminologie", "1489": "Actualités", "1490": "Actualité économique", "1502": "Loisirs",
+    "1509": "Jeux vidéo", "1526": "Actus du jour", "1529": "Actualités sportives", "1530": "Actualité : analyses",
+    "1531": "Divertissement", "1533": "Sciences", "1537": "Nature", "1543": "Documentaire", "1545": "Sports",
+    "1546": "Football"}
+_STYLES_RADIOS = {"France Inter": "", "La Première": "", "France Info": "1489", "France Culture": "1324"}
 SERVICES = ("Spotify", "YouTube Music")
 EPISODES = 20
 _TAILLE_MAX = 5_000_000
@@ -86,19 +98,110 @@ def demande_radio(nom: str, enceinte: str) -> str:
     return f"joue la {nom} sur {enceinte}"
 
 
-def chercher_podcast(texte: str) -> tuple[str, str]:
-    """Nom et flux de l'émission la plus proche, dans l'annuaire public d'Apple."""
+# --- Catalogue, recherche et suggestions ---
+# Un choix est un dictionnaire : type (radio, google ou podcast), nom, url, id (annuaire) et styles [[numéro, nom]…].
+
+def _choix(genre: str, nom: str, url: str = "", ident: int = 0, styles: str = "") -> dict:
+    return {"type": genre, "nom": nom, "url": url, "id": ident, "styles": [[s, _STYLES[s]] for s in styles.split()]}
+
+
+CATALOGUE = [
+    *(_choix("radio", nom, url, styles=_STYLES_RADIOS.get(nom, "1310")) for nom, url in RADIOS.items()),
+    *(_choix("google", nom, styles="1310") for nom in RADIOS_GOOGLE),
+    *(_choix("podcast", nom, *infos) for nom, infos in PODCASTS.items())]
+
+
+def cle(choix: dict) -> tuple:
+    """Identité d'un choix, la même dans le catalogue, l'annuaire et les favoris."""
+    podcast = choix["type"] == "podcast"
+    return podcast, podcast and choix["id"] or choix["nom"].lower()
+
+
+def detail(choix: dict) -> str:
+    if choix["type"] != "podcast":
+        return "Radio"
+    return f"Podcast · {choix['styles'][0][1]}" if choix["styles"] else "Podcast"
+
+
+def simplifier(texte: str) -> str:
+    """Sans accents, majuscules ni ponctuation : « L'Été » devient « l ete »."""
+    texte = unicodedata.normalize("NFKD", texte.lower().replace("œ", "oe"))
+    return " ".join("".join(c if c.isalnum() else " " for c in texte if not unicodedata.combining(c)).split())
+
+
+def chercher(texte: str, choix: list[dict]) -> list[dict]:
+    """Choix qui contiennent tous les mots écrits, dans leur nom ou leur style ; les noms les plus proches d'abord."""
+    demande = simplifier(texte)
+    trouves = []
+    for c in choix:
+        nom = simplifier(c["nom"])
+        tout = f" {nom} {simplifier(detail(c))}"
+        if demande and all(mot in tout for mot in demande.split()):
+            rang = 0 if nom.startswith(demande) else 1 if f" {demande}" in f" {nom}" else 2 if demande in nom else 3
+            trouves.append((rang, c))
+    return [c for _, c in sorted(trouves, key=lambda x: x[0])]
+
+
+def _annuaire(adresse: str, **parametres) -> dict:
+    """Annuaire public de podcasts d'Apple, sans compte."""
     try:
-        reponse = requests.get("https://itunes.apple.com/search", timeout=15, params={
-            "media": "podcast", "country": "FR", "limit": 5, "term": " ".join(texte.split())})
+        reponse = requests.get(f"https://itunes.apple.com/{adresse}", timeout=15, params=parametres)
         reponse.raise_for_status()
-        resultats = reponse.json()["results"]
-    except (requests.RequestException, ValueError, KeyError) as e:
-        raise OverDomoError("La recherche de podcasts ne répond pas pour l'instant.") from e
-    for r in resultats:
-        if r.get("feedUrl", "").startswith(("http://", "https://")):
-            return r["collectionName"], r["feedUrl"]
-    raise OverDomoError(f"Aucun podcast trouvé pour « {texte} ».")
+        return reponse.json()
+    except (requests.RequestException, ValueError) as e:
+        raise OverDomoError("L'annuaire des podcasts ne répond pas pour l'instant.") from e
+
+
+def _podcasts(donnees: dict) -> list[dict]:
+    return [{"type": "podcast", "nom": " ".join(r["collectionName"].split()), "url": r["feedUrl"], "id": r["collectionId"],
+             "styles": [[s, nom] for s, nom in zip(r.get("genreIds", ()), r.get("genres", ())) if s != "26"]}
+            for r in donnees.get("results", ())
+            if r.get("collectionName") and r.get("collectionId") and r.get("feedUrl", "").startswith(("http://", "https://"))]
+
+
+@lru_cache(64)
+def chercher_annuaire(texte: str) -> list[dict]:
+    return _podcasts(_annuaire("search", media="podcast", country="FR", limit=25, term=" ".join(texte.split())))
+
+
+@lru_cache(32)
+def _classement(style: str) -> list[int]:
+    """Numéros des podcasts les plus suivis d'un style."""
+    entrees = _annuaire(f"fr/rss/toppodcasts/limit=40/genre={style}/json").get("feed", {}).get("entry", [])
+    return [int(e["id"]["attributes"]["im:id"]) for e in (entrees if isinstance(entrees, list) else [entrees])]
+
+
+def gouts(favoris: list[dict]) -> tuple[dict[str, int], dict[str, str]]:
+    """Poids de chaque style dans les favoris, et nom des styles. Le style principal d'un podcast compte triple."""
+    poids, noms = Counter(), {}
+    for f in favoris:
+        for i, (style, nom) in enumerate(f["styles"]):
+            poids[style] += 3 if f["type"] == "podcast" and not i else 1
+            noms[style] = nom
+    return dict(poids.most_common(4)), noms
+
+
+def suggestions(favoris: list[dict], nombre: int = 24) -> list[dict]:
+    """Podcasts les plus suivis dans les styles des favoris, chaque style selon son poids."""
+    poids, noms = gouts(favoris)
+    if not poids:
+        return []
+    with ThreadPoolExecutor(len(poids)) as fils:
+        files = {style: list(liste) for style, liste in zip(poids, fils.map(_classement, poids))}
+    vus, pris, retenus = {f["id"] for f in favoris}, Counter(), {}
+    while len(retenus) < nombre and any(files.values()):
+        style = max((s for s in files if files[s]), key=lambda s: poids[s] / (pris[s] + 1))
+        ident = files[style].pop(0)
+        if ident not in vus:
+            vus.add(ident)
+            pris[style] += 1
+            retenus[ident] = style
+    if not retenus:
+        return []
+    trouves = {c["id"]: c for c in _podcasts(_annuaire("lookup", country="FR", id=",".join(map(str, retenus))))}
+    # Le style affiché est celui qui a valu la suggestion.
+    return [{**trouves[i], "styles": [[s, noms[s]], *(x for x in trouves[i]["styles"] if x[0] != s)]}
+            for i, s in retenus.items() if i in trouves]
 
 
 def _episode(item) -> dict | None:

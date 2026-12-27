@@ -18,6 +18,7 @@ os.environ["OVERDOMO_HOME"] = tempfile.mkdtemp()
 
 import customtkinter as ctk
 import grpc
+import requests
 from PIL import Image
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from google.auth.exceptions import RefreshError
@@ -25,7 +26,7 @@ from google.auth.exceptions import RefreshError
 from overdomo import OverDomoError, config, misesajour
 from overdomo import appareils as ap
 from overdomo import ecoute
-from overdomo.dessin import Bouton, Tuile
+from overdomo.dessin import Bouton, Choix, Tuile
 from overdomo.assistant import Assistant, html_en_texte
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
@@ -275,12 +276,50 @@ class TestPodcasts(unittest.TestCase):
         self.assertEqual(len(self.lire(flux(*[(str(i), "https://x.test/a.mp3", "audio/mpeg") for i in range(60)]))), ecoute.EPISODES)
 
     def test_annuaire(self):
+        ecoute.chercher_annuaire.cache_clear()
         with patch("overdomo.ecoute.requests.get") as get:
-            get.return_value.json.return_value = {"results": [{"collectionName": "Sans flux"}, {"collectionName": "B", "feedUrl": "https://x.test/b"}]}
-            self.assertEqual(ecoute.chercher_podcast("b"), ("B", "https://x.test/b"))
-            get.return_value.json.return_value = {"results": []}
-            with self.assertRaisesRegex(OverDomoError, "Aucun podcast"):
-                ecoute.chercher_podcast("zzz")
+            get.return_value.json.return_value = {"results": [
+                {"collectionName": "Sans flux", "collectionId": 1},
+                {"collectionName": "B", "collectionId": 2, "feedUrl": "https://x.test/b", "genreIds": ["1487", "26"],
+                 "genres": ["Histoire", "Podcasts"]}]}
+            b = {"type": "podcast", "nom": "B", "url": "https://x.test/b", "id": 2, "styles": [["1487", "Histoire"]]}
+            self.assertEqual([ecoute.chercher_annuaire("b"), ecoute.chercher_annuaire("b")], [[b], [b]])
+            self.assertEqual(get.call_count, 1)  # déjà cherché
+            get.side_effect = requests.ConnectionError()
+            with self.assertRaisesRegex(OverDomoError, "annuaire"):
+                ecoute.chercher_annuaire("autre")
+
+    def test_recherche_locale(self):
+        def noms(texte):
+            return [c["nom"] for c in ecoute.chercher(texte, ecoute.CATALOGUE)]
+
+        self.assertEqual(noms("  HEURE  "), ["L'Heure du crime"])
+        self.assertEqual(noms("annees 80"), ["Années 80"])
+        self.assertEqual(noms("podcast histoire"), ["Le Cours de l'histoire", "Un jour dans l'histoire (RTBF)"])
+        self.assertEqual(noms("radio")[:3], ["Radio Contact", "Fun Radio Belgique", "LN Radio"])  # les noms d'abord
+        self.assertEqual(len(noms("radio")), len(ecoute.RADIOS) + len(ecoute.RADIOS_GOOGLE))
+        self.assertEqual((noms(""), noms("...")), ([], []))
+        self.assertEqual(len(set(map(ecoute.cle, ecoute.CATALOGUE))), len(ecoute.CATALOGUE))
+
+    def test_suggestions(self):
+        """Chaque style est représenté selon son poids, sans les favoris ni les doublons."""
+        ecoute._classement.cache_clear()
+        crime = {"type": "podcast", "nom": "Crime", "url": "u", "id": 1, "styles": [["1488", "Criminologie"]]}
+        histoire = {**crime, "nom": "Histoire", "id": 2, "styles": [["1487", "Histoire"]]}
+        classements = {"1488": [1, 10, 11, 12, 13], "1487": [2, 10, 20, 21, 22]}
+
+        def annuaire(adresse, **p):
+            if adresse == "lookup":
+                return {"results": [{"collectionName": f"P{i}", "collectionId": int(i), "feedUrl": f"https://x.test/{i}",
+                                     "genreIds": ["1324", "26"], "genres": ["Culture", "Podcasts"]} for i in p["id"].split(",")]}
+            return {"feed": {"entry": [{"id": {"attributes": {"im:id": str(i)}}} for i in classements[adresse.split("=")[-1][:4]]]}}
+
+        with patch("overdomo.ecoute._annuaire", side_effect=annuaire):
+            l = ecoute.suggestions([crime, {**crime, "id": 3}, histoire], 6)
+            self.assertEqual(ecoute.suggestions([]), [])
+        self.assertEqual(sorted(c["id"] for c in l), [10, 11, 12, 13, 20, 21])
+        self.assertEqual([c["styles"][0][1] for c in l].count("Criminologie"), 4)
+        self.assertEqual(l[0]["styles"][1], ["1324", "Culture"])
 
     def test_flux_casse(self):
         with self.assertRaisesRegex(OverDomoError, "répond pas"):
@@ -300,6 +339,10 @@ class TestFenetre(unittest.TestCase):
         config.enregistrer({**config.DEFAUT, "appareils": ap.lire_page(PAGE)})
         self.reponses = {"est-ce que la lumière est allumée ?": "Divan est allumé. Et 2 lumières sont éteintes"}
         self.assistant.dire.side_effect = lambda q, langue=None: self.reponses.get(q, "D'accord")
+        for cache in (ecoute.chercher_annuaire, ecoute._classement):
+            cache.cache_clear()
+        self.annuaire = patch("overdomo.ecoute._annuaire", return_value={}).start()  # jamais d'Internet dans les tests
+        self.addCleanup(patch.stopall)
         self.f = Fenetre(self.assistant, self.enceintes, self.maj)
         self.f.withdraw()
         self.erreurs = []  # Tk avale les erreurs des clics et des dessins : on les retient
@@ -710,10 +753,10 @@ class TestFenetre(unittest.TestCase):
             self.attendre(lambda: self.enceintes.commander.called)
             self.enceintes.commander.assert_called_with(*attendu)
             self.enceintes.commander.reset_mock()
-        l["radio"].set("FIP")
-        l["lancer"].invoke()
+        l["recherche"].ecrire("fip")
+        l["recherche"]._premier()
         self.attendre(lambda: self.enceintes.commander.called)
-        self.assertIn("fip", self.enceintes.commander.call_args.args[2]["url"])
+        self.enceintes.commander.assert_called_with("u1", "ecouter", {"nom": "FIP", "url": ecoute.RADIOS["FIP"]})
 
     def deux_enceintes(self):
         salon = self.enceintes.lister.return_value[0]
@@ -726,73 +769,153 @@ class TestFenetre(unittest.TestCase):
         _, cuisine = self.deux_enceintes()
         self.attendre(lambda: self.assistant.dire.called)  # lecture des états à l'ouverture
         self.assistant.dire.reset_mock()
-        cuisine["Spotify"].invoke()
+        cuisine, boutons = cuisine["recherche"], cuisine["recherche"].boutons
+        boutons["Spotify"].invoke()
         self.assistant.dire.assert_not_called()
-        cuisine["musique"].insert(0, " Rick  Astley ")
+        cuisine.ecrire(" Rick  Astley ")
         demande = "joue Rick Astley sur YouTube Music sur Cuisine"
         for reponse, attendu in (("Je la lance sur Cuisine…", "Je la lance"), ("", "pas répondu")):
             self.reponses[demande] = reponse
-            cuisine["YouTube Music"].invoke()
+            boutons["YouTube Music"].invoke()
             self.attendre(lambda: attendu in self.f.message.cget("text"))
             self.assistant.dire.assert_called_with(demande)
-            self.attendre(lambda: cuisine["YouTube Music"].cget("state") == "normal")
+            self.attendre(lambda: boutons["YouTube Music"].cget("state") == "normal")
+
+    @staticmethod
+    def cases(recherche, section=0):
+        return {c["nom"]: c for c in recherche.grille._sections[section]["cases"]}
 
     def test_podcast_par_enceinte(self):
-        salon, cuisine = self.deux_enceintes()
+        salon, cuisine = (l["recherche"] for l in self.deux_enceintes())
         double = [{"nom": "Titre", "jour": "26/12", "url": f"https://x.test/{i}.mp3", "type": "audio/mpeg"} for i in (1, 2)]
-        cuisine["podcast"].set("LEGEND")
-        with patch("overdomo.ecoute.episodes", return_value=double):
-            self.f._choisir_podcast(cuisine, "LEGEND")
-            self.attendre(lambda: cuisine["ecouter"].cget("text") == "Lancer")
-        self.assertEqual((len(cuisine["episodes"]), salon["episodes"], salon["ecouter"].cget("text")), (2, {}, "Chercher"))
-        cuisine["episode"].set(list(cuisine["episodes"])[1])
-        cuisine["ecouter"].invoke()
-        self.attendre(lambda: self.enceintes.commander.called)
-        self.enceintes.commander.assert_called_with("u2", "ecouter", double[1])
+        cuisine.ecrire("legend")
+        legend = self.cases(cuisine)["LEGEND"]["valeur"]
+        with patch("overdomo.ecoute.episodes", side_effect=lambda _: time.sleep(0.1) or double):
+            cuisine._agir("lancer", legend)  # un clic : le dernier épisode
+            cuisine._agir("lancer", legend)  # double clic : une seule lecture
+            self.attendre(lambda: self.f.message.cget("text") == "Lecture : Titre")
+            self.enceintes.commander.assert_called_once_with("u2", "ecouter", double[0])
+            cuisine._agir("ouvrir", legend)
+            self.attendre(lambda: cuisine._emission and cuisine._emission[1])
+        section = cuisine.grille._sections[0]
+        self.assertEqual((section["titre"], len(section["cases"]), salon._emission), ("LEGEND", 2, None))
+        cuisine._agir("lancer", section["cases"][1]["valeur"])
+        self.attendre(lambda: self.enceintes.commander.call_args.args == ("u2", "ecouter", double[1]))
+        cuisine._agir("retour", None)
+        self.assertIn("LEGEND", self.cases(cuisine))
         with patch("overdomo.ecoute.episodes", side_effect=OverDomoError("Ce podcast ne répond pas")):
-            self.f._choisir_podcast(cuisine, "LEGEND")
-            self.attendre(lambda: cuisine["episode"].get() == "Indisponible")
-        self.assertEqual((cuisine["ecouter"].cget("text"), cuisine["ecouter"].cget("state")), ("Chercher", "normal"))
+            cuisine._agir("ouvrir", legend)
+            self.attendre(lambda: "ne répond pas" in self.f.message.cget("text"))
+        self.assertIsNone(cuisine._emission)
 
-    def test_podcast_ecrit(self):
-        l, _ = self.deux_enceintes()
-        episode = {"nom": "T", "jour": "", "url": "https://x.test/1.mp3", "type": "audio/mpeg"}
-        l["podcast"].set("mon emission")
-        with patch("overdomo.ecoute.chercher_podcast", return_value=("Mon Émission", "https://x.test/flux")) as chercher, \
-                patch("overdomo.ecoute.episodes", return_value=[episode]) as lire:
-            l["ecouter"].invoke()
-            self.attendre(lambda: l["ecouter"].cget("text") == "Lancer")
-        chercher.assert_called_once_with("mon emission")
-        lire.assert_called_once_with("https://x.test/flux")
-        self.assertEqual(l["podcast"].get(), "Mon Émission")
-        self.enceintes.commander.assert_not_called()
-        l["ecouter"].invoke()
-        self.attendre(lambda: self.enceintes.commander.called)
-        self.enceintes.commander.assert_called_with("u1", "ecouter", episode)
+    def test_recherche_en_direct(self):
+        salon = self.deux_enceintes()[0]["recherche"]
+        self.annuaire.reset_mock()
+        self.annuaire.return_value = {"results": [
+            {"collectionName": "Rock en stock", "collectionId": 7, "feedUrl": "https://x.test/7"},
+            {"collectionName": "LEGEND", "collectionId": ecoute.PODCASTS["LEGEND"][1], "feedUrl": "https://x.test/8"}]}
+        for texte in ("r", "ro", "roc", "rock"):
+            salon.ecrire(texte)
+        self.assertEqual(list(self.cases(salon)), ["Rock"])  # tout de suite, sans Internet
+        self.attendre(lambda: "Rock en stock" in self.cases(salon))
+        self.assertEqual([c.args[0] for c in self.annuaire.call_args_list], ["search"])  # une demande, pas une par lettre
+        salon.ecrire("legend")
+        self.attendre(lambda: isinstance(salon._annuaire, list))
+        self.assertEqual(list(self.cases(salon)).count("LEGEND"), 1)
+        self.annuaire.side_effect = OverDomoError("L'annuaire ne répond pas")
+        salon.ecrire("zzzz")
+        self.attendre(lambda: "ne répond pas" in salon.grille._sections[0]["aide"])
+        salon.ecrire("")
+        self.assertEqual([s["titre"] for s in salon.grille._sections], ["Mes favoris", "Radios et podcasts"])
+
+    def test_favoris_et_suggestions(self):
+        salon, cuisine = (l["recherche"] for l in self.deux_enceintes())
+        propose = {"type": "podcast", "nom": "Home", "url": "https://x.test/h", "id": 9, "styles": [["1488", "Criminologie"]]}
+        crime = next(c for c in ecoute.CATALOGUE if c["nom"] == "L'Heure du crime")
+        with patch("overdomo.ecoute.suggestions", return_value=[propose]) as suggerer:
+            salon._agir("etoile", crime)
+            self.attendre(lambda: "Home" in self.cases(cuisine, 1))  # favoris et suggestions valent pour toutes
+            suggerer.assert_called_once_with([crime])
+            self.assertEqual(cuisine.grille._sections[1]["titre"], "Pour toi : Criminologie")
+            self.assertTrue(self.cases(cuisine)["L'Heure du crime"]["etoile"])
+            self.assertEqual(config.charger()["favoris"], [crime])
+            self.f._construire()  # relus au démarrage suivant
+            self.f._actualiser()
+            salon = self.f._lignes["u1"]["recherche"]
+            self.attendre(lambda: "Home" in self.cases(salon, 1))
+            salon._agir("etoile", self.cases(salon)["L'Heure du crime"]["valeur"])
+        self.assertEqual(config.charger()["favoris"], [])
+        self.assertEqual(salon.grille._sections[1]["titre"], "Radios et podcasts")
+
+    def test_toutes_les_enceintes(self):
+        self.deux_enceintes()
+        toutes = self.f._lignes["toutes"]["recherche"]
+        toutes.ecrire("contact")
+        self.assertEqual((self.cases(toutes), toutes.boutons), ({}, {}))  # Google ne vise qu'une enceinte à la fois
+        toutes.ecrire("jazz")
+        toutes._premier()
+        self.attendre(lambda: self.enceintes.commander.call_count == 2)
+        self.assertEqual([c.args[0] for c in self.enceintes.commander.call_args_list], ["u1", "u2"])
+
+    def test_grille(self):
+        """Tout reste accessible par ‹ et ›, sans ascenseur, et chaque zone d'une case fait ce qu'elle montre."""
+        faits = []
+        cases = [{"icone": "x", "nom": f"Un nom vraiment très long pour une si petite case, numéro {i}", "detail": "d",
+                  "etoile": False, "fleche": True, "valeur": i} for i in range(9)]
+        grille = Choix(self.f, self.f.t, lambda *x: faits.append(x))
+        grille.montrer([{"titre": "A", "cases": cases[:1]}, {"titre": "B", "cases": cases}])
+        s = grille.s
+        grille._taille = round(520 * s), round(150 * s)
+        grille.peindre()
+        vues = set()
+        while True:
+            zones = {z[4:]: z for z in grille._zones}
+            vues |= {k for action, i, k in zones if action == "lancer" and i == 1}
+            self.assertLessEqual(max(z[3] for z in grille._zones), grille._taille[1])
+            if ("page", 1, 1) not in zones:
+                break
+            z = zones["page", 1, 1]
+            grille._clic(MagicMock(x=z[0] + 3, y=z[1] + 3))
+        self.assertEqual(vues, set(range(9)))
+        z = zones["lancer", 0, 0]
+        for x in (z[0] + 5, z[2] - 40 * s, z[2] - 5):
+            grille._clic(MagicMock(x=x, y=z[1] + 5))
+        self.assertEqual(faits, [("lancer", 0), ("etoile", 0), ("ouvrir", 0)])
+        grille._survoler(("lancer", 0, 0))
+        self.assertEqual(faits[-1], ("survol", cases[0]["nom"]))
+        grille._survoler(None)
+        self.assertEqual(faits[-1], ("survol", None))
 
     def test_radio_ecrite(self):
-        _, cuisine = self.deux_enceintes()
+        cuisine = self.deux_enceintes()[1]["recherche"]
         self.attendre(lambda: self.assistant.dire.called)
+        bouton = cuisine.boutons["Autre radio"]
         for ecrit, dit in (("  Sud  Radio ", "joue la radio Sud Radio sur Cuisine"), ("Radio Contact", "joue la Radio Contact sur Cuisine")):
             self.reponses[dit] = f"Je lance {ecrit}"
-            cuisine["radio"].set(ecrit)
-            self.attendre(lambda: cuisine["lancer"].cget("state") == "normal")
-            cuisine["lancer"].invoke()
+            cuisine.ecrire(ecrit)
+            self.attendre(lambda: bouton.cget("state") == "normal")
+            bouton.invoke()
             self.attendre(lambda: ecrit in self.f.message.cget("text"))
             self.assistant.dire.assert_called_with(dit)
+        self.assistant.dire.reset_mock()
+        self.attendre(lambda: bouton.cget("state") == "normal")
+        cuisine._premier()  # la même, choisie dans les résultats
+        self.attendre(lambda: self.assistant.dire.called)
+        self.assistant.dire.assert_called_with("joue la Radio Contact sur Cuisine")
         self.enceintes.commander.assert_not_called()
 
     def test_theme_change_pendant_le_chargement(self):
-        _, cuisine = self.deux_enceintes()
-        cuisine["podcast"].set("LEGEND")
-        with patch("overdomo.ecoute.episodes", side_effect=lambda _: time.sleep(0.3) or [{"nom": "T", "jour": "", "url": "https://x.test/1.mp3", "type": "audio/mpeg"}]):
-            self.f._choisir_podcast(cuisine, "LEGEND")
+        cuisine = self.deux_enceintes()[1]["recherche"]
+        legend = next(c for c in ecoute.CATALOGUE if c["nom"] == "LEGEND")
+        with patch("overdomo.ecoute.episodes", side_effect=lambda _: time.sleep(0.3) or []):
+            cuisine._ouvrir(legend)
+            cuisine.ecrire("rock")
+            cuisine._ouvrir(legend)
             self.f._construire()
-            fin = time.time() + 1
+            fin = time.time() + 0.8
             while time.time() < fin:
                 self.f.update()
                 time.sleep(0.01)
-        self.assertEqual(cuisine["episodes"], {})
 
     def test_long_titre_entier(self):
         titre = "Un artiste au nom interminable · Un titre vraiment très long qui dépasse largement la ligne " * 2

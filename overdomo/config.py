@@ -16,6 +16,8 @@ DEFAUT = {
     "appareils": [],
     # Nombre d'appareils annoncé par Google, pour repérer les nouveaux.
     "comptes": {},
+    # Radios et podcasts marqués d'une étoile.
+    "favoris": [],
 }
 
 
