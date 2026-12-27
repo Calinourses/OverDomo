@@ -10,7 +10,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageTk
 from . import config
 
 POLICE, ICONES = "Segoe UI", "Segoe MDL2 Assets"
-SON, LAMPE, ROUAGE, TELE, MARCHE, LIRE, MAISON = "\ue767", "\uea80", "\ue713", "\ue7f4", "\ue7e8", "\ue768", "\ue80f"
+SON, LAMPE, ROUAGE, TELE, MAISON = "\ue767", "\uea80", "\ue713", "\ue7f4", "\ue80f"
 REGLER, CHEVRON = "\ue9e9", "\ue76c"
 PRISE, CLIM = "prise", "clim"  # absentes de la police : dessinées
 F = 3  # dessiné plus grand puis réduit, pour des bords lisses
@@ -118,9 +118,9 @@ def image_tuile(w, h, s, theme, fond, vif, survol):
 
 
 @lru_cache(32)
-def image_interrupteur(w, h, theme, etat):
+def image_interrupteur(w, h, theme, etat, fond):
     """etat : True, False, ou None s'il est inconnu ou en cours d'envoi."""
-    image = Image.new("RGB", (w * F, h * F), rvb(theme.panneau))
+    image = Image.new("RGB", (w * F, h * F), rvb(fond))
     d = ImageDraw.Draw(image)
     teinte = vert(theme) if etat else theme.pale
     d.rounded_rectangle((F, F, (w - 1) * F, (h - 1) * F), h * F // 2, fill=rvb(theme.melange(teinte, 0.45 if etat else 0.12)),
@@ -358,6 +358,45 @@ class _Toile(tkinter.Canvas):
         return (POLICE, -round(taille * self.s), style)
 
 
+class Interrupteur(tkinter.Canvas):
+    """Interrupteur seul ; se bloque comme un bouton pendant l'envoi."""
+
+    def __init__(self, parent, theme, command, hauteur=30):
+        s = echelle(parent)
+        self._theme, self._command, self.allume, self._occupe = theme, command, None, False
+        self._dim = round(hauteur * 1.8 * s), round(hauteur * s)
+        super().__init__(parent, highlightthickness=0, bd=0, bg=couleur_de(parent), cursor="hand2",
+                         width=self._dim[0], height=self._dim[1])
+        self.bind("<ButtonRelease-1>", lambda e: 0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height()
+                  and self.invoke())
+        self._peindre()
+
+    def _peindre(self):
+        self._image = ImageTk.PhotoImage(image_interrupteur(
+            *self._dim, self._theme, None if self._occupe else self.allume, super().cget("bg")), master=self)
+        self.delete("all")
+        self.create_image(0, 0, image=self._image, anchor="nw")
+
+    def configure(self, **options):
+        if "state" in options:
+            self._occupe = options.pop("state") == "disabled"
+            self._peindre()
+        if options:
+            super().configure(**options)
+
+    def cget(self, cle):
+        return ("disabled" if self._occupe else "normal") if cle == "state" else super().cget(cle)
+
+    def montrer(self, allume):
+        if allume != self.allume:
+            self.allume = allume
+            self._peindre()
+
+    def invoke(self):
+        if not self._occupe:
+            self._command()
+
+
 class Tuile(_Toile):
     """Appareil, pièce ou enceinte : sa flèche l'ouvre, son interrupteur l'allume ou l'éteint.
 
@@ -434,7 +473,7 @@ class Tuile(_Toile):
         if self.basculer:
             lw, lh = round(40 * s), round(22 * s)
             self._inter = ImageTk.PhotoImage(
-                image_interrupteur(lw, lh, t, None if self._occupee else self.allume), master=self)
+                image_interrupteur(lw, lh, t, None if self._occupee else self.allume, t.panneau), master=self)
             self.create_image(droite, h / 2, image=self._inter, anchor="e", tags="dessin")
             droite -= lw + 6 * s
         x = 72 * s

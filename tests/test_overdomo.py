@@ -301,6 +301,25 @@ class TestFenetre(unittest.TestCase):
         couleurs[list(ap.COULEURS).index("Bleu")].invoke()
         self.attendre(lambda: any(c.args[0] == "change la couleur de Divan en bleu" for c in self.assistant.dire.call_args_list))
 
+    def test_interrupteurs(self):
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        tout, _ = self.f._tout
+        self.assertTrue(tout.allume)
+        tout.invoke()
+        self.attendre(lambda: tout.allume is False and tout.cget("state") == "normal")
+        self.assistant.dire.assert_called_with(ap.phrase("toutes les lumières", "off"))
+        self.assertEqual(self.etat("Salon", "Divan"), "Éteint")
+        self.f._ouvrir(self.appareil("Divan"))
+        self.assertIs(self.f.i_appareil.allume, False)
+        self.f.i_appareil.invoke()
+        self.attendre(lambda: self.f.i_appareil.allume)
+        self.assistant.dire.assert_called_with(ap.phrase("Divan", "on"))
+        self.assertIn("Allumé", self.f.l_appareil.cget("text"))
+        self.reponses[ap.phrase("Divan", "off")] = "Désolé, Divan est indisponible."
+        self.f.i_appareil.invoke()
+        self.attendre(lambda: "indisponible" in self.f.message.cget("text"))
+        self.assertTrue(self.f.i_appareil.allume)  # refusé : l'interrupteur revient à l'état réel
+
     def test_zones_de_clic(self):
         """La flèche ouvre, l'interrupteur bascule, le nom ne fait rien."""
         faits = []

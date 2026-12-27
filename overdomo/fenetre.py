@@ -190,7 +190,7 @@ class Fenetre(ctk.CTk):
         self._appareils = [{"piece": "Mes appareils", "type": ap.LUMIERE, "hors_ligne": False, **a}
                            for a in c["appareils"]]
         self._pieces = {a["piece"] for a in self._appareils}
-        self._lignes, self._objets, self._tuiles_pieces, self._effacement = {}, {}, {}, None
+        self._lignes, self._objets, self._tuiles_pieces, self._tout, self._effacement = {}, {}, {}, None, None
         self._page_enceintes = None
 
         lateral = ctk.CTkFrame(self, fg_color=t.melange(t.action, 0.4), corner_radius=0, width=200)
@@ -244,7 +244,7 @@ class Fenetre(ctk.CTk):
     def _ouvrir(self, vue, feuillet=0):
         """Remplace le contenu de la page : tout tient à l'écran, il n'y a pas d'ascenseur."""
         self._vue, self._feuillet = vue, feuillet
-        self._objets, self._tuiles_pieces = {}, {}
+        self._objets, self._tuiles_pieces, self._tout = {}, {}, None
         for enfant in self.page.winfo_children():
             if enfant is self._page_enceintes:
                 enfant.pack_forget()  # gardée : elle suit la lecture en cours
@@ -646,11 +646,18 @@ class Fenetre(ctk.CTk):
             lire.configure(command=lambda: self._lire_etats(onglet, lire))
             lire.pack(side="left")
         if onglet == "Lumière" and len(objets) > 1:
-            for texte, action in (("Tout éteindre", "off"), ("Tout allumer", "on")):
-                b = self._bouton(haut, texte, principal=action == "off", width=116)
-                b.configure(command=(lambda x=action, b=b: self._piece(objets, x, b)) if piece else (
-                    lambda x=action, b=b: self._google(ap.phrase("toutes les lumières", x), b, objets, x == "on")))
-                b.pack(side="right", padx=(8, 0))
+            def tout():
+                action = "off" if inter.allume else "on"
+                if piece:
+                    self._piece(objets, action, inter)
+                else:
+                    self._google(ap.phrase("toutes les lumières", action), inter, objets, action == "on")
+
+            inter = dessin.Interrupteur(haut, self.t, tout)
+            inter.pack(side="right", padx=(10, 12))
+            self._texte(haut, "Toute la pièce" if piece else "Toutes les lampes").pack(side="right")
+            self._tout = inter, objets
+            self._montrer_tout()
 
         groupes = [[a] for a in objets]
         if not piece and len(objets) > par_feuillet:
@@ -693,9 +700,8 @@ class Fenetre(ctk.CTk):
         self._montrer_piece(piece)
         return tuile
 
-    def _basculer(self, a, bouton, allumer=None):
-        if allumer is None:
-            allumer = not self._etats.get(self._cle(a), {}).get("allume")
+    def _basculer(self, a, bouton):
+        allumer = not self._etats.get(self._cle(a), {}).get("allume")
         self._google(ap.phrase(ap.nom_parle(a, self._pieces), "on" if allumer else "off"), bouton, [a], allumer)
 
     def _page_appareil(self, a):
@@ -711,12 +717,8 @@ class Fenetre(ctk.CTk):
         cadre.pack(fill="x")
         haut = self._ligne(p, pady=(0, 18))
         dessin.Medaillon(haut, t, ICONES.get(a["type"], dessin.ROUAGE), 76).pack(side="left", padx=(0, 18))
-        eteindre = self._bouton(haut, "Éteindre", principal=True, icone=dessin.MARCHE, width=116)
-        eteindre.configure(command=lambda: self._basculer(a, eteindre, False))
-        eteindre.pack(side="right", padx=(8, 0))
-        allumer = self._bouton(haut, "Allumer", icone=dessin.LIRE, width=116)
-        allumer.configure(command=lambda: self._basculer(a, allumer, True))
-        allumer.pack(side="right")
+        inter = self.i_appareil = dessin.Interrupteur(haut, t, lambda: self._basculer(a, inter), 36)
+        inter.pack(side="right", padx=(12, 4))
         textes = ctk.CTkFrame(haut, fg_color="transparent")
         textes.pack(side="left", fill="x", expand=True)
         self._texte(textes, a["nom"], gras=True, taille=20).pack(fill="x")
@@ -840,14 +842,23 @@ class Fenetre(ctk.CTk):
         if tuile := self._objets.get(self._cle(a)):
             tuile.montrer(allume=allume, detail=detail or a["piece"])
         if self._vue is a:
+            self.i_appareil.montrer(allume)
             etat = {True: "Allumé", False: "Éteint", None: ""}[allume]
             self._ecrire(self.l_appareil, " · ".join(filter(None, (a["piece"], etat, detail))))
 
+    def _ensemble(self, appareils):
+        """Allumé dès qu'un appareil l'est ; None si aucun état n'est connu."""
+        etats = {self._resume(a)[0] for a in appareils}
+        return True if True in etats else False if False in etats else None
+
+    def _montrer_tout(self):
+        if self._tout:
+            self._tout[0].montrer(self._ensemble(self._tout[1]))
+
     def _montrer_piece(self, piece):
         tuile, appareils = self._tuiles_pieces[piece]
-        etats = [self._resume(a)[0] for a in appareils]
-        allumes = etats.count(True)
-        tuile.montrer(allume=allumes > 0, detail=f"{allumes} sur {len(appareils)} allumée{'s' * (allumes > 1)}" if allumes
+        allumes = sum(self._resume(a)[0] is True for a in appareils)
+        tuile.montrer(allume=self._ensemble(appareils), detail=f"{allumes} sur {len(appareils)} allumée{'s' * (allumes > 1)}" if allumes
                       else f"{len(appareils)} lampes")
 
     def _recevoir_etats(self, etats):
@@ -858,6 +869,7 @@ class Fenetre(ctk.CTk):
                 self._montrer_etat(a)
         for piece in self._tuiles_pieces:
             self._montrer_piece(piece)
+        self._montrer_tout()
 
     def _lire_etats(self, onglet, bouton=None):
         """Demande les états à Google, avec le moins de questions possible (500 par jour)."""
