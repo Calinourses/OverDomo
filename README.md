@@ -31,8 +31,8 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suivant** affiche les autres tuiles.
 
 - **Son** : choisis une enceinte en haut, puis règle le volume, la lecture, l'arrêt automatique, et lance une radio, un podcast ou une musique. **Toutes** lance la même radio partout ou arrête tout.
-- **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce ; un clic sur la tuile montre ses lampes, et un clic sur une lampe ouvre son intensité et ses couleurs. Une lampe qui ne gère pas la couleur ignore ce réglage.
-- **Autres** : climatiseurs, télévisions et prises. Un clic ouvre les réglages d'un climatiseur ou d'une télévision.
+- **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce ; la flèche **›** montre ses lampes, et la flèche d'une lampe ouvre son intensité et ses couleurs. Une lampe qui ne gère pas la couleur ignore ce réglage.
+- **Autres** : climatiseurs, télévisions et prises. La flèche **›** ouvre les réglages d'un climatiseur ou d'une télévision.
 - **Réglages** : thème, image du menu, liste des appareils et mises à jour.
 
 Un interrupteur au milieu veut dire que l'état est inconnu : le premier clic allume.

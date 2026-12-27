@@ -359,7 +359,10 @@ class _Toile(tkinter.Canvas):
 
 
 class Tuile(_Toile):
-    """Appareil, pièce ou enceinte : un clic l'ouvre, son interrupteur l'allume ou l'éteint."""
+    """Appareil, pièce ou enceinte : sa flèche l'ouvre, son interrupteur l'allume ou l'éteint.
+
+    Sans interrupteur (enceintes), toute la tuile ouvre.
+    """
 
     HAUTEUR = 80
 
@@ -368,10 +371,9 @@ class Tuile(_Toile):
         self.icone, self.nom, self.detail = icone, nom, detail
         self.ouvrir, self.basculer = ouvrir, basculer
         self.allume, self.choisie = None, False
-        self._occupee = self._survol = False
-        super().configure(cursor="hand2")
-        self.bind("<Enter>", lambda _: self._survoler(True))
-        self.bind("<Leave>", lambda _: self._survoler(False))
+        self._occupee, self._survol = False, None
+        self.bind("<Motion>", lambda e: self._survoler(self._zone(e.x, e.y)))
+        self.bind("<Leave>", lambda _: self._survoler(None))
         self.bind("<ButtonRelease-1>", self._clic)
 
     def configure(self, **options):
@@ -394,27 +396,41 @@ class Tuile(_Toile):
         if self.basculer and not self._occupee:
             self.basculer()
 
-    def _survoler(self, oui):
-        self._survol = oui
-        self.peindre()
+    def _zone(self, x, y):
+        """Ce que fait un clic à cet endroit : "ouvrir", "basculer" ou rien."""
+        w = self.winfo_width()
+        if not (0 <= x < w and 0 <= y < self.winfo_height()):
+            return None
+        if not self.basculer:
+            return "ouvrir" if self.ouvrir else None
+        if x >= w - 44 * self.s:
+            return "ouvrir" if self.ouvrir else None
+        return "basculer" if x >= w - 92 * self.s else None
+
+    def _survoler(self, zone):
+        if zone != self._survol:
+            self._survol = zone
+            super().configure(cursor="hand2" if zone else "")
+            self.peindre()
 
     def _clic(self, e):
-        if not (0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height()):
-            return
-        if self.basculer and (not self.ouvrir or e.x > self.winfo_width() - 84 * self.s):
+        zone = self._zone(e.x, e.y)
+        if zone == "basculer":
             self.invoke()
-        elif self.ouvrir:
+        elif zone == "ouvrir":
             self.ouvrir()
 
     def dessiner(self, w, h):
         t, s = self.theme, self.s
-        self.fond(image_tuile(w, h, s, t, self.cget("bg"), bool(self.allume or self.choisie), self._survol or self.choisie))
+        self.fond(image_tuile(w, h, s, t, self.cget("bg"), bool(self.allume or self.choisie), bool(self._survol or self.choisie)))
         dessiner_icone(self, 38 * s, h / 2, 20 * s, self.icone, t.titre)
         droite = w - 14 * s
         if self.basculer:
             if self.ouvrir:
-                dessiner_icone(self, droite - 4 * s, h / 2, 11 * s, CHEVRON, t.texte if self._survol else t.pale)
-            droite -= 18 * s  # réservé même sans flèche : les interrupteurs restent alignés
+                x = w - 44 * s
+                self.create_line(x, h * 0.24, x, h * 0.76, fill=t.melange(t.titre, 0.4), tags="dessin")
+                dessiner_icone(self, w - 23 * s, h / 2, 18 * s, CHEVRON, t.texte if self._survol == "ouvrir" else t.titre)
+            droite = w - 50 * s  # réservé même sans flèche : les interrupteurs restent alignés
         if self.basculer:
             lw, lh = round(40 * s), round(22 * s)
             self._inter = ImageTk.PhotoImage(

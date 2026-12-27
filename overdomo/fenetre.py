@@ -84,7 +84,7 @@ class Fenetre(ctk.CTk):
         self._minuteurs = {}  # enceinte : heure de l'arrêt automatique
         self.title("OverDomo")
         self.iconbitmap(str(ICONE))
-        self.geometry("1040x800")
+        self.geometry("1100x800")
         self.minsize(980, 660)
         self._construire()
         self.after(1000, self._verifier_appareils)

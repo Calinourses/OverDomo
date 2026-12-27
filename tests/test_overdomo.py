@@ -20,7 +20,7 @@ from google.auth.exceptions import RefreshError
 from overdomo import OverDomoError, config, misesajour
 from overdomo import appareils as ap
 from overdomo import ecoute
-from overdomo.dessin import Bouton
+from overdomo.dessin import Bouton, Tuile
 from overdomo.assistant import Assistant, html_en_texte
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
@@ -300,6 +300,27 @@ class TestFenetre(unittest.TestCase):
         couleurs = [b for texte, b in self.boutons(self.f.page) if not texte]
         couleurs[list(ap.COULEURS).index("Bleu")].invoke()
         self.attendre(lambda: any(c.args[0] == "change la couleur de Divan en bleu" for c in self.assistant.dire.call_args_list))
+
+    def test_zones_de_clic(self):
+        """La flèche ouvre, l'interrupteur bascule, le nom ne fait rien."""
+        faits = []
+        self.f.deiconify()
+
+        def clics(ouvrir, basculer):
+            tuile = Tuile(self.f.page, self.f.t, "", "Essai", "", ouvrir, basculer)
+            tuile.pack(fill="x")
+            self.f.update()
+            l, s = tuile.winfo_width(), tuile.s
+            for x in (100 * s, l - 70 * s, l - 23 * s):
+                faits.clear()
+                tuile._clic(MagicMock(x=x, y=20))
+                yield list(faits)
+            tuile.destroy()
+
+        ouvrir, basculer = (lambda: faits.append("ouvrir")), (lambda: faits.append("basculer"))
+        self.assertEqual(list(clics(ouvrir, basculer)), [[], ["basculer"], ["ouvrir"]])
+        self.assertEqual(list(clics(None, basculer)), [[], ["basculer"], []])
+        self.assertEqual(list(clics(ouvrir, None)), [["ouvrir"]] * 3)
 
     def test_intensite_puis_retour(self):
         self.f._ouvrir(self.appareil("Divan"))
