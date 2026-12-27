@@ -12,11 +12,17 @@ import customtkinter as ctk
 
 from . import VERSION, OverDomoError, config, ecoute
 from . import appareils as ap
+from . import dessin
 from .themes import DEFAUT, THEMES
 
 ICONE = Path(__file__).with_name("icone.ico")
 ETATS = {"PLAYING": "Lecture", "PAUSED": "En pause", "BUFFERING": "Chargement"}
-POLICE = "Segoe UI"
+POLICE = dessin.POLICE
+PAGES = {  # onglet : icône, sous-titre
+    "Son": (dessin.SON, "Enceintes, radios, podcasts et musique"),
+    "Lumière": (dessin.LAMPE, "Lampes de la maison, pièce par pièce"),
+    "Autres": (dessin.ROUAGE, "Climatiseurs, télévisions et prises")}
+ICONES = {ap.LUMIERE: dessin.LAMPE, ap.PRISE: dessin.PRISE, ap.CLIM: dessin.CLIM, ap.TELE: dessin.TELE}
 MINUTEURS = {"Jamais": 0, "15 min": 15, "30 min": 30, "1 heure": 60, "2 heures": 120}
 
 
@@ -66,8 +72,8 @@ class Fenetre(ctk.CTk):
         self._minuteurs = {}  # enceinte : heure de l'arrêt automatique
         self.title("OverDomo")
         self.iconbitmap(str(ICONE))
-        self.geometry("860x800")
-        self.minsize(780, 460)
+        self.geometry("1040x800")
+        self.minsize(980, 520)
         self._construire()
         self.after(1000, self._verifier_appareils)
         self._boucle()
@@ -117,13 +123,7 @@ class Fenetre(ctk.CTk):
     # --- Éléments aux couleurs du thème ---
 
     def _bouton(self, parent, texte, commande=None, principal=False, **options):
-        t = self.t
-        couleurs = (t.melange(t.action, 0.45), t.melange(t.action, 0.7), t.action) if principal else (
-            t.panneau, t.bordure, t.bordure)
-        return ctk.CTkButton(
-            parent, text=texte, command=commande, height=34, width=options.pop("width", 96), corner_radius=4,
-            border_width=1, fg_color=couleurs[0], hover_color=couleurs[1], border_color=couleurs[2],
-            text_color=t.texte, text_color_disabled=t.pale, font=(POLICE, 13), **options)
+        return dessin.Bouton(parent, self.t, texte, commande, principal, **options)
 
     def _texte(self, parent, texte="", couleur=None, gras=False, taille=13):
         return ctk.CTkLabel(parent, text=texte, anchor="w", text_color=couleur or self.t.texte,
@@ -133,7 +133,7 @@ class Fenetre(ctk.CTk):
         t = self.t
         return ctk.CTkOptionMenu(
             parent, values=valeurs, command=commande, width=largeur, height=34, corner_radius=4,
-            fg_color=t.panneau, button_color=t.bordure, button_hover_color=t.melange(t.action, 0.45),
+            fg_color=t.melange(t.bordure, 0.4), button_color=t.bordure, button_hover_color=t.melange(t.action, 0.45),
             text_color=t.texte, dropdown_fg_color=t.panneau, dropdown_text_color=t.texte,
             dropdown_hover_color=t.melange(t.action, 0.45), font=(POLICE, 13), dropdown_font=(POLICE, 13))
 
@@ -142,7 +142,7 @@ class Fenetre(ctk.CTk):
         t = self.t
         liste = ctk.CTkComboBox(
             parent, values=valeurs, command=commande, width=largeur, height=34, corner_radius=4, border_width=1,
-            fg_color=t.panneau, border_color=t.bordure, button_color=t.bordure,
+            fg_color=t.melange(t.bordure, 0.4), border_color=t.bordure, button_color=t.bordure,
             button_hover_color=t.melange(t.action, 0.45), text_color=t.texte, dropdown_fg_color=t.panneau,
             dropdown_text_color=t.texte, dropdown_hover_color=t.melange(t.action, 0.45), font=(POLICE, 13),
             dropdown_font=(POLICE, 13))
@@ -180,23 +180,30 @@ class Fenetre(ctk.CTk):
         self._pieces = {a["piece"] for a in self._appareils}
         self._lignes, self._objets, self._pages, self._effacement = {}, {}, {}, None
 
-        haut = self._ligne(self, padx=20, pady=(16, 8))
-        self._texte(haut, "OverDomo", t.titre, True, 20).pack(side="left")
-        menu = self._menu(haut, list(THEMES), self._changer_theme, 170)
+        lateral = ctk.CTkFrame(self, fg_color=t.melange(t.action, 0.4), corner_radius=0, width=200)
+        lateral.pack(side="left", fill="y")
+        droite = self.droite = ctk.CTkFrame(self, fg_color=t.fond, corner_radius=0)
+        droite.pack(side="left", fill="both", expand=True)
+
+        self._texte(lateral, f"OverDomo · Version {VERSION}", t.texte, taille=11).pack(side="bottom", padx=12, pady=(4, 10))
+        self.b_verifier = self._bouton(lateral, "Rechercher une mise à jour", self._verifier, width=176, height=30)
+        self.b_verifier.pack(side="bottom", padx=12, pady=(6, 0))
+        self._bouton(lateral, "Mettre à jour la liste", self._fenetre_import, width=176, height=30
+                     ).pack(side="bottom", padx=12, pady=(8, 0))
+        menu = self._menu(lateral, list(THEMES), self._changer_theme, 176)
         menu.set(nom)
-        menu.pack(side="right")
-        self._texte(haut, "Thème :", t.pale).pack(side="right", padx=8)
+        menu.pack(side="bottom", padx=12)
+        self._texte(lateral, "Thème", t.texte, taille=12).pack(side="bottom", padx=14, pady=(8, 2), anchor="w")
+        self.barre = dessin.Barre(lateral, t, {nom_: icone for nom_, (icone, _) in PAGES.items()}, self._aller)
+        self.barre.pack(side="top", fill="both", expand=True)
 
-        bas = self._ligne(self, side="bottom", padx=20, pady=(4, 12))
-        self._texte(bas, f"Version {VERSION}", t.pale).pack(side="left")
-        self.b_verifier = self._bouton(bas, "Rechercher une mise à jour", self._verifier, width=200)
-        self.b_verifier.pack(side="right")
-        self._bouton(bas, "Mettre à jour mes appareils", self._fenetre_import, width=200).pack(side="right", padx=8)
-        self.message = self._texte(self)
-        self.message.configure(justify="left", wraplength=720)
-        self.message.pack(side="bottom", fill="x", padx=20, pady=4)
+        self.entete = dessin.Entete(droite, t)
+        self.entete.pack(fill="x", pady=(0, 8))
+        self.message = self._texte(droite)
+        self.message.configure(justify="left", wraplength=760)
+        self.message.pack(side="bottom", fill="x", padx=20, pady=6)
 
-        self.avis = self._ligne(self, padx=12)
+        self.avis = self._ligne(droite, padx=12)
         self.c_google = self._cadre(self.avis, t.action)
         self.l_google = self._texte(self.c_google)
         self.l_google.pack(side="left", padx=12, pady=10)
@@ -214,24 +221,19 @@ class Fenetre(ctk.CTk):
         self.b_maj = self._bouton(self.c_maj, "Mettre à jour", self._installer, True, width=140)
         self.b_maj.pack(side="right", padx=12, pady=10)
 
-        self.onglets = ctk.CTkSegmentedButton(
-            self, values=list(ap.ONGLETS), command=self._aller, height=38, corner_radius=4, border_width=1,
-            fg_color=t.bordure, selected_color=t.melange(t.action, 0.45), selected_hover_color=t.melange(t.action, 0.7),
-            unselected_color=t.panneau, unselected_hover_color=t.bordure, text_color=t.texte,
-            font=(POLICE, 14, "bold"))
-        self.onglets.pack(fill="x", padx=20, pady=(4, 8))
-        self.onglets.set(self._onglet)
         self._aller(self._onglet)
         self._actualiser()
 
     def _aller(self, onglet):
         """Affiche un onglet, construit à sa première ouverture."""
         self._onglet = onglet
+        self.barre.choisir(onglet)
+        self.entete.montrer(PAGES[onglet][0], onglet, PAGES[onglet][1])
         for page in self._pages.values():
             page.pack_forget()
         if onglet not in self._pages:
             page = self._pages[onglet] = ctk.CTkScrollableFrame(
-                self, fg_color=self.t.fond, corner_radius=0, scrollbar_button_color=self.t.bordure,
+                self.droite, fg_color=self.t.fond, corner_radius=0, scrollbar_button_color=self.t.bordure,
                 scrollbar_button_hover_color=self.t.pale)
             if onglet == "Son":
                 self._page_son(page)
@@ -254,8 +256,7 @@ class Fenetre(ctk.CTk):
         lancer.configure(command=lambda: self._partout(lancer, "ecouter", self._radios[radio.get()]))
         lancer.pack(side="right", padx=(8, 0))
         radio.pack(side="right")
-        self.c_enceintes = self._cadre(page)
-        self.c_enceintes.pack(fill="x", padx=8, pady=(4, 12))
+        self.c_enceintes = self._ligne(page, padx=8, pady=(4, 4))
         self.l_recherche = self._texte(
             self.c_enceintes, "Recherche en cours… Le PC doit être sur le même réseau que l'enceinte.", self.t.pale)
         self.l_recherche.pack(fill="x", padx=12, pady=12)
@@ -321,7 +322,7 @@ class Fenetre(ctk.CTk):
         ligne = self._ligne_ecoute(cadre, "Musique")
         l["musique"] = ctk.CTkEntry(
             ligne, placeholder_text="Titre ou artiste", height=34, corner_radius=4, border_width=1,
-            fg_color=t.panneau, border_color=t.bordure, text_color=t.texte, placeholder_text_color=t.pale,
+            fg_color=t.melange(t.bordure, 0.4), border_color=t.bordure, text_color=t.texte, placeholder_text_color=t.pale,
             font=(POLICE, 13))
         for service in reversed(ecoute.SERVICES):
             l[service] = self._bouton(ligne, service, lambda s=service: self._jouer_musique(l, s), width=116)
@@ -384,19 +385,24 @@ class Fenetre(ctk.CTk):
         self.tache(lire, fini=recus)
 
     def _creer_enceinte(self, ident):
-        cadre = ctk.CTkFrame(self.c_enceintes, fg_color="transparent")
-        cadre.pack(fill="x", padx=12, pady=10)
+        t = self.t
+        exterieur = ctk.CTkFrame(self.c_enceintes, fg_color=t.panneau, corner_radius=8, border_width=1,
+                                 border_color=t.melange(t.titre, 0.6))
+        exterieur.pack(fill="x", pady=(0, 12))
+        cadre = self._ligne(exterieur, padx=16, pady=12)
         haut = self._ligne(cadre)
-        l = {"nom": self._texte(haut, gras=True), "infos": self._texte(haut, couleur=self.t.pale)}
-        l["nom"].pack(side="left", anchor="n")
+        dessin.Medaillon(haut, t, dessin.SON).pack(side="left", padx=(0, 14))
+        voyant = dessin.Voyant(haut, t)
+        voyant.pack(side="right", anchor="n", pady=4)
+        textes = ctk.CTkFrame(haut, fg_color="transparent")
+        textes.pack(side="left", fill="x", expand=True)
+        l = {"nom": self._texte(textes, gras=True, taille=16), "infos": self._texte(textes, couleur=t.pale), "voyant": voyant}
+        l["nom"].pack(fill="x")
         l["infos"].configure(justify="left")
-        l["infos"].pack(side="left", padx=12)
-
-        def ajuster(_=None):  # un long titre passe à la ligne au lieu d'être coupé
-            place = haut.winfo_width() - l["nom"].winfo_reqwidth()
-            l["infos"].configure(wraplength=max(200, place / ctk.ScalingTracker.get_widget_scaling(haut) - 30))
-
-        haut.bind("<Configure>", ajuster)
+        l["infos"].pack(fill="x")
+        # Un long titre passe à la ligne au lieu d'être coupé.
+        textes.bind("<Configure>", lambda _: l["infos"].configure(
+            wraplength=max(200, textes.winfo_width() / dessin.echelle(textes) - 16)))
         l["commandes"] = bas = ctk.CTkFrame(cadre, fg_color="transparent")
 
         def commande(bouton, action, valeur=None):
@@ -466,6 +472,7 @@ class Fenetre(ctk.CTk):
 
     def _actualiser(self):
         self._montrer(self.c_google, not self.assistant.connecte())
+        self.entete.connexion(bool(self.assistant.connecte()))
         self._ecrire(self.l_google, "L'autorisation Google a expiré. Reconnecte-toi pour piloter tes appareils."
                      if self.assistant.expire else "Connecte Google pour piloter les lumières et objets.")
         maj = self.maj.disponible
@@ -493,7 +500,8 @@ class Fenetre(ctk.CTk):
                 self._lignes[e["id"]] = self._creer_enceinte(e["id"])
             l = self._lignes[e["id"]]
             etat = ETATS.get(e["etat"])
-            infos = " : ".join(filter(None, (etat, e["titre"]))) if etat else "Inactive"
+            infos = (e["titre"] or etat) if etat else "Rien en cours de lecture"
+            l["voyant"].montrer((etat or "Inactive").upper(), dessin.vert(self.t) if etat else self.t.pale)
             l["nom_exact"] = e["nom"] or ""
             self._ecrire(l["nom"], court(e["nom"] or "Enceinte", 30))
             self._ecrire(l["infos"], infos if e["pret"] else "Connexion…")
@@ -571,27 +579,25 @@ class Fenetre(ctk.CTk):
                     b = self._bouton(entete, texte, width=124)
                     b.configure(command=lambda l=liste, x=action, b=b: self._piece(l, x, b))
                     b.pack(side="right", padx=(8, 0))
-            cadre = self._cadre(page)
-            cadre.pack(fill="x", padx=8)
-            for a in liste:
-                self._creer_objet(cadre, a)
+            grille = self._ligne(page, padx=4)
+            grille.grid_columnconfigure((0, 1), weight=1, uniform="cartes")
+            for i, a in enumerate(liste):
+                self._creer_objet(grille, a).grid(row=i // 2, column=i % 2, sticky="new", padx=4, pady=4)
 
     def _creer_objet(self, parent, a):
         nom, dit = a["nom"], ap.nom_parle(a, self._pieces)
         bloc = ctk.CTkFrame(parent, fg_color="transparent")
-        bloc.pack(fill="x", padx=12, pady=5)
-        ligne = self._ligne(bloc)
-        o = {"appareil": a, "etat": self._texte(ligne, couleur=self.t.pale), "bloc": bloc, "panneau": None}
-        self._texte(ligne, court(nom, 34), gras=True).pack(side="left")
-        o["etat"].pack(side="left", padx=12)
+        carte = dessin.Carte(bloc, self.t, ICONES.get(a["type"], dessin.ROUAGE), nom, a["piece"])
+        carte.pack(fill="x")
+        o = {"appareil": a, "bloc": bloc, "carte": carte, "panneau": None, "reglages": None}
         if a["type"] in (ap.LUMIERE, ap.CLIM, ap.TELE):
-            self._bouton(ligne, "Réglages", lambda: self._regler(o, dit), width=84).pack(side="right", padx=(8, 0))
-        for texte, action in (("Éteindre", "off"), ("Allumer", "on")):
-            b = o[action] = self._bouton(ligne, texte, width=84)
+            o["reglages"] = self._bouton(carte, "", lambda: self._regler(o, dit), width=38, height=32, icone=dessin.ROUAGE)
+        for texte, action, icone in (("Éteindre", "off", dessin.MARCHE), ("Allumer", "on", dessin.LIRE)):
+            b = o[action] = self._bouton(carte, texte, principal=action == "off", width=104, height=32, icone=icone)
             b.configure(command=lambda x=action, b=b: self._google(ap.phrase(dit, x), b, [a], x == "on"))
-            b.pack(side="right", padx=(8, 0))
         self._objets[self._cle(a)] = o
         self._montrer_etat(o)
+        return bloc
 
     def _regler(self, o, dit):
         """Ouvre ou ferme les réglages propres au type d'appareil."""
@@ -600,7 +606,9 @@ class Fenetre(ctk.CTk):
             o["panneau"] = None
             return
         a, t = o["appareil"], self.t
-        p = o["panneau"] = self._ligne(o["bloc"], pady=(6, 4))
+        cadre = o["panneau"] = self._cadre(o["bloc"], t.melange(t.titre, 0.4))
+        cadre.pack(fill="x", padx=2, pady=(2, 4))
+        p, q = self._ligne(cadre, padx=12, pady=(8, 4)), self._ligne(cadre, padx=12, pady=(4, 8))
 
         def envoyer(action, valeur=None, bouton=None, allume=True):
             self._google(ap.phrase(dit, action, valeur), bouton, [a], allume)
@@ -609,10 +617,9 @@ class Fenetre(ctk.CTk):
             self._texte(p, "Intensité", t.pale).pack(side="left")
             curseur = self._curseur(p, lambda v: envoyer("luminosite", v), 1)
             curseur.set(o.get("intensite", 50))
-            curseur.pack(side="left", padx=(8, 20))
-            self._texte(p, "Couleur", t.pale).pack(side="left", padx=(0, 4))
+            curseur.pack(side="left", padx=(8, 0), fill="x", expand=True)
             for couleur, code in ap.COULEURS.items():
-                b = ctk.CTkButton(p, text="", width=26, height=26, corner_radius=13, fg_color=code, hover_color=code,
+                b = ctk.CTkButton(q, text="", width=26, height=26, corner_radius=13, fg_color=code, hover_color=code,
                                   border_width=1, border_color=t.bordure)
                 b.configure(command=lambda c=couleur, b=b: envoyer("couleur", c.lower(), b))
                 b.bind("<Enter>", lambda _, c=couleur: self.dire(c), add="+")
@@ -633,14 +640,14 @@ class Fenetre(ctk.CTk):
             self._bouton(p, "−", lambda: bouger(-0.5), width=34).pack(side="left")
             affichage.pack(side="left", padx=10)
             self._bouton(p, "+", lambda: bouger(0.5), width=34).pack(side="left")
-            self._texte(p, "Mode", t.pale).pack(side="left", padx=(24, 8))
-            menu = self._menu(p, list(ap.MODES), lambda m: envoyer("mode", ap.MODES[m]), 130)
+            self._texte(q, "Mode", t.pale).pack(side="left", padx=(0, 8))
+            menu = self._menu(q, list(ap.MODES), lambda m: envoyer("mode", ap.MODES[m]), 130)
             menu.set("Choisir")
             menu.pack(side="left")
         else:
             for texte, action in (("Volume −", "volume-"), ("Volume +", "volume+"),
                                   ("Couper le son", "muet"), ("Rétablir le son", "son")):
-                b = self._bouton(p, texte, width=112)
+                b = self._bouton(p if action.startswith("volume") else q, texte, width=130)
                 b.configure(command=lambda x=action, b=b: envoyer(x, None, b, None))
                 b.pack(side="left", padx=(0, 8))
 
@@ -654,15 +661,16 @@ class Fenetre(ctk.CTk):
         a, etat = o["appareil"], self._etats.get(self._cle(o["appareil"]), {})
         allume = etat.get("allume")
         if etat.get("joignable") is False or (not etat and a["hors_ligne"]):
-            texte = "Hors connexion"
+            allume, detail = None, "Hors connexion"
         else:
-            texte = {True: "Allumé", False: "Éteint", None: ""}[allume]
-            if etat.get("consigne") and allume:
-                texte += f", réglé sur {ap.degres(etat['consigne'])} °C"
-            if etat.get("mesure"):
-                texte += f" ({ap.degres(etat['mesure'])} °C dans la pièce)"
-        self._ecrire(o["etat"], texte)
-        o["etat"].configure(text_color=self.t.actif if allume else self.t.pale)
+            detail = ", ".join(filter(None, (
+                f"réglé sur {ap.degres(etat['consigne'])} °C" if etat.get("consigne") and allume else "",
+                f"{ap.degres(etat['mesure'])} °C dans la pièce" if etat.get("mesure") else "")))
+            detail = detail[:1].upper() + detail[1:]
+        o["carte"].montrer(allume, detail)
+        # Un seul bouton quand l'état est connu, sinon les deux.
+        marche = {True: ("off",), False: ("on",), None: ("off", "on")}[allume]
+        o["carte"].boutons(*(o[m] for m in marche), *filter(None, [o["reglages"]]))
 
     def _recevoir_etats(self, etats):
         for cle, etat in etats.items():

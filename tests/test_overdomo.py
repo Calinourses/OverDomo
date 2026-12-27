@@ -19,6 +19,7 @@ from google.auth.exceptions import RefreshError
 from overdomo import OverDomoError, config, misesajour
 from overdomo import appareils as ap
 from overdomo import ecoute
+from overdomo.dessin import Bouton
 from overdomo.assistant import Assistant, html_en_texte
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
@@ -243,12 +244,13 @@ class TestFenetre(unittest.TestCase):
 
     def boutons(self, parent):
         for e in parent.winfo_children():
-            if isinstance(e, ctk.CTkButton):
+            if isinstance(e, (ctk.CTkButton, Bouton)):
                 yield e.cget("text"), e
             yield from self.boutons(e)
 
     def etat(self, piece, nom):
-        return self.f._objets[piece, nom]["etat"].cget("text")
+        carte = self.f._objets[piece, nom]["carte"]
+        return " ".join(filter(None, ({True: "Allumé", False: "Éteint", None: ""}[carte.allume], carte.detail)))
 
     def test_lumieres(self):
         self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
@@ -272,9 +274,9 @@ class TestFenetre(unittest.TestCase):
         self.reponses["quelle est la température de Clim ?"] = "Le chauffage est réglé sur 22,5 degrés, avec une température actuelle de 25 degrés."
         self.f._aller("Autres")
         self.attendre(lambda: "22,5" in self.etat("Salon", "Clim"))
-        self.assertNotIn("Réglages", dict(self.boutons(self.f._objets["Salon", "Sapin"]["bloc"])))
+        self.assertIsNone(self.f._objets["Salon", "Sapin"]["reglages"])
         clim = self.f._objets["Salon", "Clim"]
-        dict(self.boutons(clim["bloc"]))["Réglages"].invoke()
+        clim["reglages"].invoke()
         plus = dict(self.boutons(clim["panneau"]))["+"]
         plus.invoke()
         plus.invoke()
@@ -283,7 +285,7 @@ class TestFenetre(unittest.TestCase):
 
     def test_couleur(self):
         o = self.f._objets["Salon", "Divan"]
-        dict(self.boutons(o["bloc"]))["Réglages"].invoke()
+        o["reglages"].invoke()
         [b for _, b in self.boutons(o["panneau"])][7].invoke()
         self.attendre(lambda: any(c.args[0] == "change la couleur de Divan en bleu" for c in self.assistant.dire.call_args_list))
 

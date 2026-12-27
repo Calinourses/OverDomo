@@ -32,6 +32,10 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 - **Lumière** : lampes rangées par pièce, avec intensité et couleur dans **Réglages**. Une lampe qui ne gère pas la couleur ignore ce réglage.
 - **Autres** : climatiseurs (température, mode), télévisions et prises.
 
+## Décor du menu
+
+Pour mettre ton image à la place du réacteur, enregistre-la sous le nom `decor.png` dans `C:\Users\<ton nom>\.overdomo`, puis rouvre OverDomo. Une image en hauteur, d'environ 200 × 330 pixels, convient bien.
+
 ## Nouveaux appareils
 
 À chaque démarrage, OverDomo demande à Google combien d'appareils il connaît. Si ce nombre augmente, un bandeau l'annonce et propose de mettre la liste à jour. Google ne donne que le nombre, pas le nom. Une nouvelle enceinte apparaît toute seule dans l'onglet **Son**. Un appareil qui en remplace un autre n'est pas remarqué, car le nombre ne change pas.
