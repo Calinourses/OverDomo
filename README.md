@@ -8,7 +8,7 @@ Lance `dist\OverDomo-Setup-X.Y.Z.exe`. OverDomo s'installe dans `C:\Program File
 
 Windows peut afficher « Windows a protégé votre ordinateur », car le fichier n'a pas de certificat commercial : **Informations complémentaires**, puis **Exécuter quand même**.
 
-Le menu **Thème**, en haut de la fenêtre, propose les 12 thèmes de Souris numérique.
+Le menu **Thème**, dans l'onglet **Réglages**, propose les 12 thèmes de Souris numérique.
 
 Les enceintes fonctionnent tout de suite. Pour les lumières et objets, connecte Google.
 
@@ -28,13 +28,18 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 
 ## Les onglets
 
-- **Son** : volume, coupure du son, pause, piste, position, 34 radios et arrêt automatique de chaque enceinte ; 20 podcasts, ou n'importe quel autre nom écrit à la place ; titre ou artiste joué par Spotify ou YouTube Music. L'arrêt automatique fonctionne tant qu'OverDomo est ouvert.
-- **Lumière** : lampes rangées par pièce, avec intensité et couleur dans **Réglages**. Une lampe qui ne gère pas la couleur ignore ce réglage.
-- **Autres** : climatiseurs (température, mode), télévisions et prises.
+Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suivant** affiche les autres tuiles.
+
+- **Son** : choisis une enceinte en haut, puis règle le volume, la lecture, l'arrêt automatique, et lance une radio, un podcast ou une musique. **Toutes** lance la même radio partout ou arrête tout.
+- **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce ; un clic sur la tuile montre ses lampes, et un clic sur une lampe ouvre son intensité et ses couleurs. Une lampe qui ne gère pas la couleur ignore ce réglage.
+- **Autres** : climatiseurs, télévisions et prises. Un clic ouvre les réglages d'un climatiseur ou d'une télévision.
+- **Réglages** : thème, image du menu, liste des appareils et mises à jour.
+
+Un interrupteur au milieu veut dire que l'état est inconnu : le premier clic allume.
 
 ## Décor du menu
 
-Pour mettre ton image à la place du réacteur, enregistre-la sous le nom `decor.png` dans `C:\Users\<ton nom>\.overdomo`, puis rouvre OverDomo. Une image en hauteur, d'environ 200 × 330 pixels, convient bien.
+Pour mettre ton image à la place du réacteur : **Réglages**, puis **Image du menu** et **Choisir**. Une image en hauteur, à fond transparent, convient bien. Elle reste sur ton PC.
 
 ## Nouveaux appareils
 
@@ -42,7 +47,7 @@ Pour mettre ton image à la place du réacteur, enregistre-la sous le nom `decor
 
 ## Récupérer ses appareils
 
-À refaire seulement quand tu ajoutes ou renommes un appareil. Clique sur **Mettre à jour mes appareils**, puis :
+À refaire seulement quand tu ajoutes ou renommes un appareil. Clique sur **Mettre à jour la liste** dans **Réglages**, puis :
 
 1. Ouvre Google Home sur le Web et choisis **Appareils**.
 2. Déplie chaque groupe avec sa petite flèche.
@@ -73,7 +78,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 ## Limites
 
-- Les états sont lus à l'ouverture d'un onglet et avec **Actualiser les états**, pas en continu : Google limite le nombre de demandes par jour.
+- Les états sont lus à l'ouverture d'un onglet et avec **Actualiser**, pas en continu : Google limite le nombre de demandes par jour.
 - Google ne dit pas quelles lampes gèrent l'intensité ou la couleur : les réglages sont proposés pour toutes.
 - Alarmes, égaliseur, Bluetooth et Ne pas déranger des enceintes restent réservés à l'application Google Home.
 - Sans abonnement Premium, Spotify et YouTube Music jouent une station dans le style du titre ou de l'artiste demandé, pas forcément le titre exact. Le service doit être associé dans l'application Google Home.

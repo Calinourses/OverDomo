@@ -21,8 +21,10 @@ POLICE = dessin.POLICE
 PAGES = {  # onglet : icône, sous-titre
     "Son": (dessin.SON, "Enceintes, radios, podcasts et musique"),
     "Lumière": (dessin.LAMPE, "Lampes de la maison, pièce par pièce"),
-    "Autres": (dessin.ROUAGE, "Climatiseurs, télévisions et prises")}
+    "Autres": (dessin.PRISE, "Climatiseurs, télévisions et prises"),
+    "Réglages": (dessin.REGLER, "Apparence, appareils et mises à jour")}
 ICONES = {ap.LUMIERE: dessin.LAMPE, ap.PRISE: dessin.PRISE, ap.CLIM: dessin.CLIM, ap.TELE: dessin.TELE}
+TOUTES = "toutes"
 MINUTEURS = {"Jamais": 0, "15 min": 15, "30 min": 30, "1 heure": 60, "2 heures": 120}
 
 
@@ -41,14 +43,21 @@ class Curseur(ctk.CTkSlider):
 
     def __init__(self, parent, envoyer, mini=0, **options):
         super().__init__(parent, from_=mini, to=100, width=150, command=self._bouge, **options)
-        self._envoyer, self._attente = envoyer, None
+        self._envoyer, self._attente, self._a_envoyer = envoyer, None, False
 
     def _bouge(self, _valeur):
         if self._attente:
             self.after_cancel(self._attente)
-        self._attente = self.after(350, self._finir)
+        self._attente, self._a_envoyer = self.after(350, self._finir), True
+
+    def destroy(self):
+        if self._a_envoyer:  # page quittée juste après le geste
+            self._a_envoyer = False
+            self._envoyer(round(self.get()))
+        super().destroy()
 
     def _finir(self):
+        self._a_envoyer = False
         self._envoyer(round(self.get()))
         # Laisse à l'enceinte le temps d'annoncer la nouvelle valeur.
         self._attente = self.after(1500, self._liberer)
@@ -68,12 +77,15 @@ class Fenetre(ctk.CTk):
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
+        self._vue = None  # pièce (nom) ou appareil (dict) ouvert dans l'onglet
+        self._feuillet, self._place, self._redessin = 0, (3, 5), None
+        self._enceinte = None  # enceinte choisie dans l'onglet Son
         self._nouveaux = None  # (phrase, comptes) si des appareils sont apparus
         self._minuteurs = {}  # enceinte : heure de l'arrêt automatique
         self.title("OverDomo")
         self.iconbitmap(str(ICONE))
         self.geometry("1040x800")
-        self.minsize(980, 520)
+        self.minsize(980, 660)
         self._construire()
         self.after(1000, self._verifier_appareils)
         self._boucle()
@@ -178,22 +190,14 @@ class Fenetre(ctk.CTk):
         self._appareils = [{"piece": "Mes appareils", "type": ap.LUMIERE, "hors_ligne": False, **a}
                            for a in c["appareils"]]
         self._pieces = {a["piece"] for a in self._appareils}
-        self._lignes, self._objets, self._pages, self._effacement = {}, {}, {}, None
+        self._lignes, self._objets, self._tuiles_pieces, self._effacement = {}, {}, {}, None
+        self._page_enceintes = None
 
         lateral = ctk.CTkFrame(self, fg_color=t.melange(t.action, 0.4), corner_radius=0, width=200)
         lateral.pack(side="left", fill="y")
         droite = self.droite = ctk.CTkFrame(self, fg_color=t.fond, corner_radius=0)
         droite.pack(side="left", fill="both", expand=True)
 
-        self._texte(lateral, f"OverDomo · Version {VERSION}", t.texte, taille=11).pack(side="bottom", padx=12, pady=(4, 10))
-        self.b_verifier = self._bouton(lateral, "Rechercher une mise à jour", self._verifier, width=176, height=30)
-        self.b_verifier.pack(side="bottom", padx=12, pady=(6, 0))
-        self._bouton(lateral, "Mettre à jour la liste", self._fenetre_import, width=176, height=30
-                     ).pack(side="bottom", padx=12, pady=(8, 0))
-        menu = self._menu(lateral, list(THEMES), self._changer_theme, 176)
-        menu.set(nom)
-        menu.pack(side="bottom", padx=12)
-        self._texte(lateral, "Thème", t.texte, taille=12).pack(side="bottom", padx=14, pady=(8, 2), anchor="w")
         self.barre = dessin.Barre(lateral, t, {nom_: icone for nom_, (icone, _) in PAGES.items()}, self._aller)
         self.barre.pack(side="top", fill="both", expand=True)
 
@@ -221,63 +225,128 @@ class Fenetre(ctk.CTk):
         self.b_maj = self._bouton(self.c_maj, "Mettre à jour", self._installer, True, width=140)
         self.b_maj.pack(side="right", padx=12, pady=10)
 
+        self.page = ctk.CTkFrame(droite, fg_color=t.fond, corner_radius=0)
+        self.page.pack_propagate(False)  # la page s'adapte à la fenêtre, jamais l'inverse
+        self.page.pack(fill="both", expand=True, padx=20, pady=(6, 0))
+        self.page.bind("<Configure>", self._place_change)
         self._aller(self._onglet)
         self._actualiser()
 
     def _aller(self, onglet):
-        """Affiche un onglet, construit à sa première ouverture."""
+        """Affiche un onglet, depuis son début."""
         self._onglet = onglet
         self.barre.choisir(onglet)
         self.entete.montrer(PAGES[onglet][0], onglet, PAGES[onglet][1])
-        for page in self._pages.values():
-            page.pack_forget()
-        if onglet not in self._pages:
-            page = self._pages[onglet] = ctk.CTkScrollableFrame(
-                self.droite, fg_color=self.t.fond, corner_radius=0, scrollbar_button_color=self.t.bordure,
-                scrollbar_button_hover_color=self.t.pale)
-            if onglet == "Son":
-                self._page_son(page)
-            else:
-                self._page_objets(page, onglet)
-        self._pages[onglet].pack(fill="both", expand=True, padx=(12, 4))
-        if onglet != "Son" and onglet not in self._lus and self.assistant.connecte():
+        self._ouvrir(None)
+        if onglet in ("Lumière", "Autres") and onglet not in self._lus and self.assistant.connecte():
             self._lire_etats(onglet)
+
+    def _ouvrir(self, vue, feuillet=0):
+        """Remplace le contenu de la page : tout tient à l'écran, il n'y a pas d'ascenseur."""
+        self._vue, self._feuillet = vue, feuillet
+        self._objets, self._tuiles_pieces = {}, {}
+        for enfant in self.page.winfo_children():
+            if enfant is self._page_enceintes:
+                enfant.pack_forget()  # gardée : elle suit la lecture en cours
+            else:
+                enfant.destroy()
+        if self._onglet == "Son":
+            self._montrer_enceintes()
+        elif self._onglet == "Réglages":
+            self._page_programme()
+        elif isinstance(vue, dict):
+            self._page_appareil(vue)
+        else:
+            self._page_tuiles()
+
+    def _place_change(self, e):
+        s = dessin.echelle(self.page)
+        place = max(2, int(e.width / s // 260)), max(1, int((e.height / s - 100) // (dessin.Tuile.HAUTEUR + 10)))
+        if place != self._place:
+            self._place = place
+            if self._redessin:
+                self.after_cancel(self._redessin)
+            self._redessin = self.after(120, self._replacer)
+
+    def _replacer(self):
+        self._redessin = None
+        if self._onglet in ("Lumière", "Autres") and not isinstance(self._vue, dict):
+            self._ouvrir(self._vue)
 
     # --- Onglet Son ---
 
-    def _page_son(self, page):
-        ligne = self._ligne(page, padx=8, pady=(2, 8))
-        self._texte(ligne, "Toutes les enceintes", self.t.titre, True, 15).pack(side="left")
-        arret = self._bouton(ligne, "Tout arrêter", width=100)
+    def _montrer_enceintes(self):
+        if self._page_enceintes is None:
+            page = self._page_enceintes = ctk.CTkFrame(self.page, fg_color="transparent")
+            self.c_tuiles = self._ligne(page)
+            self.l_recherche = self._texte(
+                page, "Recherche en cours… Le PC doit être sur le même réseau que l'enceinte.", self.t.pale)
+            self.l_recherche.pack(fill="x", pady=12)
+            self.c_panneau = self._ligne(page, pady=(12, 0))
+            self.l_absentes = self._texte(page, couleur=self.t.pale, taille=12)
+            self.l_absentes.pack(side="bottom", fill="x")
+        self._page_enceintes.pack(fill="both", expand=True)
+
+    def _panneau(self, parent):
+        cadre = ctk.CTkFrame(parent, fg_color=self.t.panneau, corner_radius=8, border_width=1,
+                             border_color=self.t.melange(self.t.titre, 0.5))
+        interieur = ctk.CTkFrame(cadre, fg_color="transparent")
+        interieur.pack(fill="both", expand=True, padx=20, pady=16)
+        return cadre, interieur
+
+    def _choisir_enceinte(self, ident):
+        self._enceinte = ident
+        for i, l in self._lignes.items():
+            l["tuile"].montrer(choisie=i == ident)
+            self._montrer(l["panneau"], i == ident, fill="x")
+
+    def _ajouter_tuile(self, l, ident, icone, nom, detail=""):
+        l["tuile"] = dessin.Tuile(self.c_tuiles, self.t, icone, nom, detail, lambda: self._choisir_enceinte(ident))
+        self._lignes[ident] = l
+
+    def _ranger_enceintes(self):
+        """Tuiles côte à côte, « Toutes » en dernier dès qu'il y a deux enceintes."""
+        idents = [i for i in self._lignes if i != TOUTES]
+        if len(idents) > 1:
+            if TOUTES not in self._lignes:
+                self._creer_toutes()
+            idents.append(TOUTES)
+        colonnes = min(len(idents), 4)
+        self.c_tuiles.grid_columnconfigure(tuple(range(colonnes)), weight=1, uniform="enceintes")
+        for n, i in enumerate(idents):
+            self._lignes[i]["tuile"].grid(row=n // colonnes, column=n % colonnes, sticky="ew", padx=(0, 8), pady=(0, 6))
+        self._choisir_enceinte(self._enceinte if self._enceinte in self._lignes else idents[0])
+
+    def _creer_toutes(self):
+        cadre, p = self._panneau(self.c_panneau)
+        self._texte(p, "Toutes les enceintes", gras=True, taille=16).pack(fill="x", pady=(0, 12))
+        ligne = self._ligne(p)
+        arret = self._bouton(ligne, "Tout arrêter", width=110)
         arret.configure(command=lambda: self._partout(arret, "stop"))
         arret.pack(side="right", padx=(8, 0))
-        lancer = self._bouton(ligne, "Lancer partout", width=112)
-        radio = self._menu(ligne, list(self._radios), largeur=140)
+        lancer = self._bouton(ligne, "Lancer partout", principal=True, width=120)
+        radio = self._menu(ligne, list(self._radios), largeur=200)
         lancer.configure(command=lambda: self._partout(lancer, "ecouter", self._radios[radio.get()]))
         lancer.pack(side="right", padx=(8, 0))
-        radio.pack(side="right")
-        self.c_enceintes = self._ligne(page, padx=8, pady=(4, 4))
-        self.l_recherche = self._texte(
-            self.c_enceintes, "Recherche en cours… Le PC doit être sur le même réseau que l'enceinte.", self.t.pale)
-        self.l_recherche.pack(fill="x", padx=12, pady=12)
-        aide = self._texte(page, "Radio et podcast : choisis dans la liste ou écris un autre nom. Musique : sans abonnement Premium, Spotify et YouTube Music jouent une station "
-                           "dans le style demandé, pas forcément le titre exact.", self.t.pale, taille=12)
-        aide.configure(justify="left", wraplength=760)
-        aide.pack(fill="x", padx=12, pady=(0, 8))
-        self.l_absentes = self._texte(page, couleur=self.t.pale)
-        self.l_absentes.pack(fill="x", padx=12)
+        radio.pack(side="left", fill="x", expand=True)
+        self._ajouter_tuile({"panneau": cadre}, TOUTES, dessin.MAISON, "Toutes", "Même radio")
 
     def _ligne_ecoute(self, cadre, titre):
-        ligne = self._ligne(cadre, pady=(8, 0))
-        etiquette = self._texte(ligne, titre, self.t.pale)
-        etiquette.configure(width=62)
-        etiquette.pack(side="left")
+        ligne = ctk.CTkFrame(cadre, fg_color="transparent")
+        if titre == "Radio":
+            ligne.pack(fill="x")
         return ligne
 
     def _lignes_ecoute(self, cadre, l, commande):
         """Radio, podcasts et musique, propres à chaque enceinte."""
         t = self.t
-        ligne = self._ligne_ecoute(cadre, "Radio")
+        choix = ctk.CTkSegmentedButton(
+            cadre, values=["Radio", "Podcast", "Musique"], height=34, corner_radius=4, border_width=1,
+            fg_color=t.bordure, selected_color=t.melange(t.action, 0.6), selected_hover_color=t.melange(t.action, 0.8),
+            unselected_color=t.panneau, unselected_hover_color=t.bordure, text_color=t.texte, font=(POLICE, 13))
+        choix.set("Radio")
+        choix.pack(fill="x", pady=(0, 10))
+        ligne = radio = self._ligne_ecoute(cadre, "Radio")
         l["lancer"] = self._bouton(ligne, "Lancer", width=76)
         l["radio"] = self._liste(ligne, [*self._radios, *ecoute.RADIOS_GOOGLE], largeur=190)
 
@@ -293,7 +362,7 @@ class Fenetre(ctk.CTk):
         l["lancer"].pack(side="right", padx=(8, 0))
         l["radio"].pack(side="left", fill="x", expand=True)
 
-        ligne = self._ligne_ecoute(cadre, "Podcast")
+        ligne = podcast = self._ligne_ecoute(cadre, "Podcast")
         l["episodes"], l["emission"] = {}, None  # émission dont les épisodes sont affichés
         l["podcast"] = self._liste(ligne, list(ecoute.PODCASTS), lambda nom: self._choisir_podcast(l, nom), 210)
         l["podcast"].set("Choisis ou écris")
@@ -319,7 +388,12 @@ class Fenetre(ctk.CTk):
         l["ecouter"].pack(side="right", padx=(8, 0))
         l["episode"].pack(side="left", fill="x", expand=True, padx=(8, 0))
 
-        ligne = self._ligne_ecoute(cadre, "Musique")
+        musique = self._ligne_ecoute(cadre, "Musique")
+        lignes = {"Radio": radio, "Podcast": podcast, "Musique": musique}
+        choix.configure(command=lambda nom: [self._montrer(x, n == nom, fill="x") for n, x in lignes.items()])
+        self._texte(musique, "Sans Premium : une station dans le style demandé, pas forcément le titre exact.", t.pale,
+                    taille=12).pack(side="bottom", fill="x", pady=(4, 0))
+        ligne = self._ligne(musique)
         l["musique"] = ctk.CTkEntry(
             ligne, placeholder_text="Titre ou artiste", height=34, corner_radius=4, border_width=1,
             fg_color=t.melange(t.bordure, 0.4), border_color=t.bordure, text_color=t.texte, placeholder_text_color=t.pale,
@@ -386,17 +460,14 @@ class Fenetre(ctk.CTk):
 
     def _creer_enceinte(self, ident):
         t = self.t
-        exterieur = ctk.CTkFrame(self.c_enceintes, fg_color=t.panneau, corner_radius=8, border_width=1,
-                                 border_color=t.melange(t.titre, 0.6))
-        exterieur.pack(fill="x", pady=(0, 12))
-        cadre = self._ligne(exterieur, padx=16, pady=12)
+        exterieur, cadre = self._panneau(self.c_panneau)
         haut = self._ligne(cadre)
-        dessin.Medaillon(haut, t, dessin.SON).pack(side="left", padx=(0, 14))
         voyant = dessin.Voyant(haut, t)
         voyant.pack(side="right", anchor="n", pady=4)
         textes = ctk.CTkFrame(haut, fg_color="transparent")
         textes.pack(side="left", fill="x", expand=True)
-        l = {"nom": self._texte(textes, gras=True, taille=16), "infos": self._texte(textes, couleur=t.pale), "voyant": voyant}
+        l = {"nom": self._texte(textes, gras=True, taille=16), "infos": self._texte(textes, couleur=t.pale), "voyant": voyant,
+             "panneau": exterieur}
         l["nom"].pack(fill="x")
         l["infos"].configure(justify="left")
         l["infos"].pack(fill="x")
@@ -409,7 +480,11 @@ class Fenetre(ctk.CTk):
             self.tache(lambda: self.enceintes.commander(ident, action, valeur), bouton)
 
         l["volume"] = self._curseur(bas, lambda v: commande(None, "volume", v))
+        self._texte(bas, "Volume", t.pale).pack(side="left", padx=(0, 6))
         l["volume"].pack(side="left")
+        l["niveau"] = self._texte(bas, gras=True)
+        l["niveau"].configure(width=44)
+        l["niveau"].pack(side="left", padx=(6, 0))
         l["muet"] = self._bouton(bas, "Couper le son", width=112)
         l["muet"].configure(command=lambda: commande(l["muet"], "muet", not l["est_muet"]))
         l["pause"] = self._bouton(bas, "Pause", width=84)
@@ -431,19 +506,14 @@ class Fenetre(ctk.CTk):
         l["temps"] = self._texte(lecture, couleur=self.t.pale)
 
         # Réglages rapides.
-        ecoutes = self._ligne(cadre, side="bottom")
+        reglages = self._ligne(cadre, side="bottom", pady=(14, 0))
+        ecoutes = self._ligne(cadre, side="bottom", pady=(16, 0))
         self._lignes_ecoute(ecoutes, l, commande)
-        reglages = self._ligne(cadre, side="bottom", pady=(8, 0))
-        self._texte(reglages, "Volume", self.t.pale).pack(side="left")
-        for v in (10, 25, 50, 75):
-            b = self._bouton(reglages, f"{v} %", width=52)
-            b.configure(command=lambda v=v, b=b: commande(b, "volume", v))
-            b.pack(side="left", padx=(8, 0))
         l["minuteur"] = self._menu(reglages, list(MINUTEURS), lambda m: self._programmer(ident, MINUTEURS[m]), 110)
         l["minuteur"].pack(side="right")
         l["reste"] = self._texte(reglages, "Arrêt automatique", self.t.pale)
         l["reste"].pack(side="right", padx=8)
-        return l
+        self._ajouter_tuile(l, ident, dessin.SON, "")
 
     def _programmer(self, ident, minutes):
         if minutes:
@@ -486,7 +556,7 @@ class Fenetre(ctk.CTk):
         if self.assistant.connecte() and not maj and not self._nouveaux:
             self.avis.configure(height=1)
         self._surveiller_minuteurs()
-        if "Son" in self._pages:
+        if self._page_enceintes:
             self._actualiser_enceintes()
 
     def _actualiser_enceintes(self):
@@ -494,10 +564,13 @@ class Fenetre(ctk.CTk):
         vues = {(e["nom"] or "").lower() for e in enceintes}
         absentes = [a["nom"] for a in self._appareils if a["type"] == ap.ENCEINTE and a["nom"].lower() not in vues]
         self._ecrire(self.l_absentes, "Introuvable sur le réseau : " + ", ".join(absentes) if absentes else "")
+        nouvelles = [e["id"] for e in enceintes if e["id"] not in self._lignes]
+        for ident in nouvelles:
+            self.l_recherche.pack_forget()
+            self._creer_enceinte(ident)
+        if nouvelles:
+            self._ranger_enceintes()
         for e in enceintes:
-            if e["id"] not in self._lignes:
-                self.l_recherche.pack_forget()
-                self._lignes[e["id"]] = self._creer_enceinte(e["id"])
             l = self._lignes[e["id"]]
             etat = ETATS.get(e["etat"])
             infos = (e["titre"] or etat) if etat else "Rien en cours de lecture"
@@ -505,10 +578,12 @@ class Fenetre(ctk.CTk):
             l["nom_exact"] = e["nom"] or ""
             self._ecrire(l["nom"], court(e["nom"] or "Enceinte", 30))
             self._ecrire(l["infos"], infos if e["pret"] else "Connexion…")
+            l["tuile"].montrer(nom=e["nom"] or "Enceinte", allume=bool(etat), detail=(e["titre"] or etat) if etat else "Inactive")
             self._montrer(l["commandes"], e["pret"], fill="x", pady=(6, 0))
             if not e["pret"]:
                 continue
             l["volume"].actualiser(e["volume"])
+            self._ecrire(l["niveau"], f"{round(l['volume'].get())} %")
             l["est_muet"], l["etat"] = e["muet"], e["etat"]
             self._ecrire(l["muet"], "Rétablir le son" if e["muet"] else "Couper le son")
             self._ecrire(l["pause"], "Reprendre" if e["etat"] == "PAUSED" else "Pause")
@@ -550,106 +625,198 @@ class Fenetre(ctk.CTk):
 
     # --- Onglets Lumière et Autres ---
 
-    def _page_objets(self, page, onglet):
-        objets = [a for a in self._appareils if a["type"] in ap.ONGLETS[onglet]]
+    def _page_tuiles(self):
+        """Pièces ou appareils en tuiles ; plusieurs feuillets si la fenêtre est trop petite."""
+        onglet, piece = self._onglet, self._vue
+        objets = [a for a in self._appareils if a["type"] in ap.ONGLETS[onglet] and piece in (None, a["piece"])]
         if not objets:
-            self._texte(page, "Aucun appareil pour l'instant. Récupère-les depuis Google Home :"
-                        ).pack(fill="x", padx=8, pady=(12, 8))
-            self._bouton(page, "Récupérer mes appareils", self._fenetre_import, True, width=200
-                         ).pack(anchor="w", padx=8)
+            self._texte(self.page, "Aucun appareil pour l'instant. Récupère-les depuis Google Home :"
+                        ).pack(fill="x", pady=(12, 8))
+            self._bouton(self.page, "Récupérer mes appareils", self._fenetre_import, True, width=200).pack(anchor="w")
             return
-        ligne = self._ligne(page, padx=8, pady=(2, 0))
-        lire = self._bouton(ligne, "Actualiser les états", width=150)
-        lire.configure(command=lambda: self._lire_etats(onglet, lire))
-        lire.pack(side="left")
-        if onglet == "Lumière":
+        colonnes, rangees = self._place
+        par_feuillet = colonnes * rangees
+
+        haut = self._ligne(self.page, pady=(0, 10))
+        if piece:
+            self._bouton(haut, "‹  Toutes les pièces", lambda: self._ouvrir(None), width=150).pack(side="left")
+            self._texte(haut, piece, self.t.titre, True, 18).pack(side="left", padx=16)
+        else:
+            lire = self._bouton(haut, "Actualiser", width=100)
+            lire.configure(command=lambda: self._lire_etats(onglet, lire))
+            lire.pack(side="left")
+        if onglet == "Lumière" and len(objets) > 1:
             for texte, action in (("Tout éteindre", "off"), ("Tout allumer", "on")):
-                b = self._bouton(ligne, texte, width=110)
-                b.configure(command=lambda x=action, b=b: self._google(
-                    ap.phrase("toutes les lumières", x), b, objets, x == "on"))
+                b = self._bouton(haut, texte, principal=action == "off", width=116)
+                b.configure(command=(lambda x=action, b=b: self._piece(objets, x, b)) if piece else (
+                    lambda x=action, b=b: self._google(ap.phrase("toutes les lumières", x), b, objets, x == "on")))
                 b.pack(side="right", padx=(8, 0))
-        pieces = {}
-        for a in objets:
-            pieces.setdefault(a["piece"], []).append(a)
-        for piece, liste in pieces.items():
-            entete = self._ligne(page, padx=8, pady=(16, 4))
-            self._texte(entete, piece, self.t.titre, True, 15).pack(side="left")
-            if onglet == "Lumière" and len(liste) > 1:
-                for texte, action in (("Éteindre la pièce", "off"), ("Allumer la pièce", "on")):
-                    b = self._bouton(entete, texte, width=124)
-                    b.configure(command=lambda l=liste, x=action, b=b: self._piece(l, x, b))
-                    b.pack(side="right", padx=(8, 0))
-            grille = self._ligne(page, padx=4)
-            grille.grid_columnconfigure((0, 1), weight=1, uniform="cartes")
-            for i, a in enumerate(liste):
-                self._creer_objet(grille, a).grid(row=i // 2, column=i % 2, sticky="new", padx=4, pady=4)
 
-    def _creer_objet(self, parent, a):
-        nom, dit = a["nom"], ap.nom_parle(a, self._pieces)
-        bloc = ctk.CTkFrame(parent, fg_color="transparent")
-        carte = dessin.Carte(bloc, self.t, ICONES.get(a["type"], dessin.ROUAGE), nom, a["piece"])
-        carte.pack(fill="x")
-        o = {"appareil": a, "bloc": bloc, "carte": carte, "panneau": None, "reglages": None}
-        if a["type"] in (ap.LUMIERE, ap.CLIM, ap.TELE):
-            o["reglages"] = self._bouton(carte, "", lambda: self._regler(o, dit), width=38, height=32, icone=dessin.ROUAGE)
-        for texte, action, icone in (("Éteindre", "off", dessin.MARCHE), ("Allumer", "on", dessin.LIRE)):
-            b = o[action] = self._bouton(carte, texte, principal=action == "off", width=104, height=32, icone=icone)
-            b.configure(command=lambda x=action, b=b: self._google(ap.phrase(dit, x), b, [a], x == "on"))
-        self._objets[self._cle(a)] = o
-        self._montrer_etat(o)
-        return bloc
+        groupes = [[a] for a in objets]
+        if not piece and len(objets) > par_feuillet:
+            pieces = {}
+            for a in objets:
+                pieces.setdefault(a["piece"], []).append(a)
+            groupes = list(pieces.values())
+        feuillets = -(-len(groupes) // par_feuillet)
+        self._feuillet = min(self._feuillet, feuillets - 1)
+        if feuillets > 1:
+            bas = self._ligne(self.page, side="bottom", pady=(6, 0))
+            for texte, pas, cote in (("Suivant  ›", 1, "right"), ("‹  Précédent", -1, "left")):
+                b = self._bouton(bas, texte, lambda p=pas: self._ouvrir(piece, self._feuillet + p), width=110)
+                b.configure(state="normal" if 0 <= self._feuillet + pas < feuillets else "disabled")
+                b.pack(side=cote)
+            milieu = self._texte(bas, f"{self._feuillet + 1} / {feuillets}", self.t.pale)
+            milieu.configure(anchor="center")
+            milieu.pack(fill="x", expand=True)
+        grille = self._ligne(self.page)
+        grille.grid_columnconfigure(tuple(range(colonnes)), weight=1, uniform="tuiles")
+        debut = self._feuillet * par_feuillet
+        for i, groupe in enumerate(groupes[debut:debut + par_feuillet]):
+            tuile = self._tuile_appareil(grille, groupe[0]) if len(groupe) == 1 else self._tuile_piece(grille, groupe)
+            tuile.grid(row=i // colonnes, column=i % colonnes, sticky="ew", padx=(0, 10), pady=(0, 10))
 
-    def _regler(self, o, dit):
-        """Ouvre ou ferme les réglages propres au type d'appareil."""
-        if o["panneau"]:
-            o["panneau"].destroy()
-            o["panneau"] = None
-            return
-        a, t = o["appareil"], self.t
-        cadre = o["panneau"] = self._cadre(o["bloc"], t.melange(t.titre, 0.4))
-        cadre.pack(fill="x", padx=2, pady=(2, 4))
-        p, q = self._ligne(cadre, padx=12, pady=(8, 4)), self._ligne(cadre, padx=12, pady=(4, 8))
+    def _tuile_appareil(self, parent, a):
+        ouvrir = None if a["type"] in (ap.PRISE, ap.AUTRE) else lambda: self._ouvrir(a)
+        tuile = dessin.Tuile(parent, self.t, ICONES.get(a["type"], dessin.ROUAGE), a["nom"], a["piece"], ouvrir,
+                             lambda: self._basculer(a, tuile))
+        self._objets[self._cle(a)] = tuile
+        self._montrer_etat(a)
+        return tuile
+
+    def _tuile_piece(self, parent, appareils):
+        piece = appareils[0]["piece"]
+        tuile = dessin.Tuile(parent, self.t, ICONES.get(appareils[0]["type"], dessin.ROUAGE), piece, "",
+                             lambda: self._ouvrir(piece),
+                             lambda: self._piece(appareils, "off" if tuile.allume else "on", tuile))
+        self._tuiles_pieces[piece] = tuile, appareils
+        self._montrer_piece(piece)
+        return tuile
+
+    def _basculer(self, a, bouton, allumer=None):
+        if allumer is None:
+            allumer = not self._etats.get(self._cle(a), {}).get("allume")
+        self._google(ap.phrase(ap.nom_parle(a, self._pieces), "on" if allumer else "off"), bouton, [a], allumer)
+
+    def _page_appareil(self, a):
+        """Réglages d'un appareil, en grand."""
+        t, dit = self.t, ap.nom_parle(a, self._pieces)
+        onglet = self._onglet
+        # Retour à la pièce si l'on en vient, sinon à l'onglet.
+        freres = [x for x in self._appareils if x["type"] in ap.ONGLETS[onglet]]
+        voisins = [x for x in freres if x["piece"] == a["piece"]]
+        retour = a["piece"] if len(freres) > self._place[0] * self._place[1] and len(voisins) > 1 else None
+        self._bouton(self.page, "‹  Retour", lambda: self._ouvrir(retour), width=100).pack(anchor="w", pady=(0, 12))
+        cadre, p = self._panneau(self.page)
+        cadre.pack(fill="x")
+        haut = self._ligne(p, pady=(0, 18))
+        dessin.Medaillon(haut, t, ICONES.get(a["type"], dessin.ROUAGE), 76).pack(side="left", padx=(0, 18))
+        eteindre = self._bouton(haut, "Éteindre", principal=True, icone=dessin.MARCHE, width=116)
+        eteindre.configure(command=lambda: self._basculer(a, eteindre, False))
+        eteindre.pack(side="right", padx=(8, 0))
+        allumer = self._bouton(haut, "Allumer", icone=dessin.LIRE, width=116)
+        allumer.configure(command=lambda: self._basculer(a, allumer, True))
+        allumer.pack(side="right")
+        textes = ctk.CTkFrame(haut, fg_color="transparent")
+        textes.pack(side="left", fill="x", expand=True)
+        self._texte(textes, a["nom"], gras=True, taille=20).pack(fill="x")
+        self.l_appareil = self._texte(textes, couleur=t.pale)
+        self.l_appareil.pack(fill="x")
+        self._montrer_etat(a)
 
         def envoyer(action, valeur=None, bouton=None, allume=True):
             self._google(ap.phrase(dit, action, valeur), bouton, [a], allume)
 
+        def reglage(titre):
+            ligne = self._ligne(p, pady=8)
+            etiquette = self._texte(ligne, titre, t.pale, taille=14)
+            etiquette.configure(width=110)
+            etiquette.pack(side="left")
+            return ligne
+
         if a["type"] == ap.LUMIERE:
-            self._texte(p, "Intensité", t.pale).pack(side="left")
-            curseur = self._curseur(p, lambda v: envoyer("luminosite", v), 1)
-            curseur.set(o.get("intensite", 50))
-            curseur.pack(side="left", padx=(8, 0), fill="x", expand=True)
+            curseur = self._curseur(reglage("Intensité"), lambda v: envoyer("luminosite", v), 1)
+            curseur.set(50)
+            curseur.pack(side="left", fill="x", expand=True)
+            ligne = reglage("Couleur")
             for couleur, code in ap.COULEURS.items():
-                b = ctk.CTkButton(q, text="", width=26, height=26, corner_radius=13, fg_color=code, hover_color=code,
+                b = ctk.CTkButton(ligne, text="", width=38, height=38, corner_radius=19, fg_color=code, hover_color=code,
                                   border_width=1, border_color=t.bordure)
                 b.configure(command=lambda c=couleur, b=b: envoyer("couleur", c.lower(), b))
                 b.bind("<Enter>", lambda _, c=couleur: self.dire(c), add="+")
-                b.pack(side="left", padx=3)
+                b.pack(side="left", padx=(0, 10))
         elif a["type"] == ap.CLIM:
-            etat = self._etats.get(self._cle(a), {})
-            choix = {"valeur": etat.get("consigne") or 21.0, "attente": None}
-            affichage = self._texte(p, ap.degres(choix["valeur"]) + " °C", gras=True, taille=15)
+            choix = {"valeur": self._etats.get(self._cle(a), {}).get("consigne") or 21.0, "attente": None}
+            ligne = reglage("Température")
+            affichage = self._texte(ligne, ap.degres(choix["valeur"]) + " °C", gras=True, taille=24)
+            affichage.configure(width=110, anchor="center")
 
             def bouger(pas):
                 choix["valeur"] = min(30.0, max(16.0, choix["valeur"] + pas))
                 affichage.configure(text=ap.degres(choix["valeur"]) + " °C")
                 if choix["attente"]:
-                    affichage.after_cancel(choix["attente"])
-                choix["attente"] = affichage.after(900, lambda: envoyer("temperature", choix["valeur"]))
+                    self.after_cancel(choix["attente"])
+                # Sur la fenêtre : l'envoi part même si l'on quitte la page aussitôt.
+                choix["attente"] = self.after(900, lambda: envoyer("temperature", choix["valeur"]))
 
-            self._texte(p, "Température", t.pale).pack(side="left", padx=(0, 8))
-            self._bouton(p, "−", lambda: bouger(-0.5), width=34).pack(side="left")
-            affichage.pack(side="left", padx=10)
-            self._bouton(p, "+", lambda: bouger(0.5), width=34).pack(side="left")
-            self._texte(q, "Mode", t.pale).pack(side="left", padx=(0, 8))
-            menu = self._menu(q, list(ap.MODES), lambda m: envoyer("mode", ap.MODES[m]), 130)
-            menu.set("Choisir")
-            menu.pack(side="left")
-        else:
-            for texte, action in (("Volume −", "volume-"), ("Volume +", "volume+"),
-                                  ("Couper le son", "muet"), ("Rétablir le son", "son")):
-                b = self._bouton(p if action.startswith("volume") else q, texte, width=130)
-                b.configure(command=lambda x=action, b=b: envoyer(x, None, b, None))
+            self._bouton(ligne, "−", lambda: bouger(-0.5), width=44).pack(side="left")
+            affichage.pack(side="left", padx=8)
+            self._bouton(ligne, "+", lambda: bouger(0.5), width=44).pack(side="left")
+            ligne = reglage("Mode")
+            for nom, mode in ap.MODES.items():
+                b = self._bouton(ligne, nom, width=100)
+                b.configure(command=lambda m=mode, b=b: envoyer("mode", m, b))
                 b.pack(side="left", padx=(0, 8))
+        else:
+            for titre, choix in (("Volume", (("Baisser", "volume-"), ("Monter", "volume+"))),
+                                 ("Son", (("Couper", "muet"), ("Rétablir", "son")))):
+                ligne = reglage(titre)
+                for texte, action in choix:
+                    b = self._bouton(ligne, texte, width=110)
+                    b.configure(command=lambda x=action, b=b: envoyer(x, None, b, None))
+                    b.pack(side="left", padx=(0, 8))
+
+    # --- Réglages du programme ---
+
+    def _page_programme(self):
+        cadre, p = self._panneau(self.page)
+        cadre.pack(fill="x")
+
+        def reglage(titre, detail):
+            ligne = self._ligne(p, pady=10)
+            textes = ctk.CTkFrame(ligne, fg_color="transparent")
+            textes.pack(side="left", fill="x", expand=True)
+            self._texte(textes, titre, gras=True, taille=14).pack(fill="x")
+            self._texte(textes, detail, self.t.pale, taille=12).pack(fill="x")
+            return ligne
+
+        menu = self._menu(reglage("Thème", "Couleurs de la fenêtre"), list(THEMES), self._changer_theme, 220)
+        menu.set(next(nom for nom, theme in THEMES.items() if theme == self.t))
+        menu.pack(side="right")
+        ligne = reglage("Image du menu", "Une image en hauteur, à la place du réacteur")
+        self._bouton(ligne, "Choisir", self._choisir_decor, width=106).pack(side="right")
+        if (config.DOSSIER / "decor.png").exists():
+            self._bouton(ligne, "Retirer", self._retirer_decor, width=106).pack(side="right", padx=(0, 8))
+        self._bouton(reglage("Mes appareils", f"{len(self._appareils)} appareils dans la liste"), "Mettre à jour la liste",
+                     self._fenetre_import, width=220).pack(side="right")
+        self.b_verifier = self._bouton(reglage("Mises à jour", f"OverDomo {VERSION}"), "Rechercher une mise à jour",
+                                       self._verifier, width=220)
+        self.b_verifier.pack(side="right")
+
+    def _choisir_decor(self):
+        chemin = filedialog.askopenfilename(parent=self, title="Image du menu",
+                                            filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp")])
+        if chemin:
+            try:
+                dessin.enregistrer_decor(chemin)
+            except (OSError, ValueError):
+                return self.dire("Cette image ne peut pas être lue.", erreur=True)
+            self._construire()
+
+    def _retirer_decor(self):
+        (config.DOSSIER / "decor.png").unlink(missing_ok=True)
+        dessin.image_barre.cache_clear()
+        self.after_idle(self._construire)
 
     # --- États ---
 
@@ -657,26 +824,40 @@ class Fenetre(ctk.CTk):
     def _cle(a):
         return a["piece"], a["nom"]
 
-    def _montrer_etat(self, o):
-        a, etat = o["appareil"], self._etats.get(self._cle(o["appareil"]), {})
-        allume = etat.get("allume")
+    def _resume(self, a):
+        """Allumé ou non, et ce qu'il y a à en dire."""
+        etat = self._etats.get(self._cle(a), {})
         if etat.get("joignable") is False or (not etat and a["hors_ligne"]):
-            allume, detail = None, "Hors connexion"
-        else:
-            detail = ", ".join(filter(None, (
-                f"réglé sur {ap.degres(etat['consigne'])} °C" if etat.get("consigne") and allume else "",
-                f"{ap.degres(etat['mesure'])} °C dans la pièce" if etat.get("mesure") else "")))
-            detail = detail[:1].upper() + detail[1:]
-        o["carte"].montrer(allume, detail)
-        # Un seul bouton quand l'état est connu, sinon les deux.
-        marche = {True: ("off",), False: ("on",), None: ("off", "on")}[allume]
-        o["carte"].boutons(*(o[m] for m in marche), *filter(None, [o["reglages"]]))
+            return None, "Hors connexion"
+        allume = etat.get("allume")
+        detail = " · ".join(filter(None, (
+            f"Réglé {ap.degres(etat['consigne'])} °C" if etat.get("consigne") and allume else "",
+            f"pièce {ap.degres(etat['mesure'])} °C" if etat.get("mesure") else "")))
+        return allume, detail[:1].upper() + detail[1:]
+
+    def _montrer_etat(self, a):
+        allume, detail = self._resume(a)
+        if tuile := self._objets.get(self._cle(a)):
+            tuile.montrer(allume=allume, detail=detail or a["piece"])
+        if self._vue is a:
+            etat = {True: "Allumé", False: "Éteint", None: ""}[allume]
+            self._ecrire(self.l_appareil, " · ".join(filter(None, (a["piece"], etat, detail))))
+
+    def _montrer_piece(self, piece):
+        tuile, appareils = self._tuiles_pieces[piece]
+        etats = [self._resume(a)[0] for a in appareils]
+        allumes = etats.count(True)
+        tuile.montrer(allume=allumes > 0, detail=f"{allumes} sur {len(appareils)} allumée{'s' * (allumes > 1)}" if allumes
+                      else f"{len(appareils)} lampes")
 
     def _recevoir_etats(self, etats):
         for cle, etat in etats.items():
             self._etats[cle] = {**self._etats.get(cle, {}), **etat}
-            if cle in self._objets:
-                self._montrer_etat(self._objets[cle])
+        for a in self._appareils:
+            if self._cle(a) in etats:
+                self._montrer_etat(a)
+        for piece in self._tuiles_pieces:
+            self._montrer_piece(piece)
 
     def _lire_etats(self, onglet, bouton=None):
         """Demande les états à Google, avec le moins de questions possible (500 par jour)."""

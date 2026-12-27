@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 os.environ["OVERDOMO_HOME"] = tempfile.mkdtemp()
 
 import customtkinter as ctk
+from PIL import Image
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from google.auth.exceptions import RefreshError
 
@@ -249,45 +250,91 @@ class TestFenetre(unittest.TestCase):
             yield from self.boutons(e)
 
     def etat(self, piece, nom):
-        carte = self.f._objets[piece, nom]["carte"]
-        return " ".join(filter(None, ({True: "Allumé", False: "Éteint", None: ""}[carte.allume], carte.detail)))
+        return {True: "Allumé", False: "Éteint", None: ""}[self.f._objets[piece, nom].allume]
+
+    def appareil(self, nom):
+        return next(a for a in self.f._appareils if a["nom"] == nom)
 
     def test_lumieres(self):
         self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
         self.assertEqual(self.etat("Bureau", "Bureau"), "Éteint")
         self.assertEqual(self.assistant.dire.call_count, 1)
-        self.f._objets["Bureau", "Bureau"]["on"].invoke()
+        self.f._objets["Bureau", "Bureau"].invoke()
         self.attendre(lambda: self.etat("Bureau", "Bureau") == "Allumé")
         self.assistant.dire.assert_called_with("allume la lumière Bureau")
         self.reponses["éteins Divan"] = "Désolé, Divan est indisponible."
-        self.f._objets["Salon", "Divan"]["off"].invoke()
+        self.f._objets["Salon", "Divan"].invoke()
         self.attendre(lambda: "indisponible" in self.f.message.cget("text"))
         self.assertEqual(self.etat("Salon", "Divan"), "Allumé")
 
     def test_piece(self):
-        dict(self.boutons(self.f._pages["Lumière"]))["Éteindre la pièce"].invoke()
+        """Trop de lampes pour la fenêtre : une tuile par pièce, et un clic ouvre la pièce."""
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        self.f._place = 1, 2
+        self.f._ouvrir(None)
+        tuile, lampes = self.f._tuiles_pieces["Salon"]
+        self.assertTrue(tuile.allume)
+        tuile.invoke()
         self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
         dits = [c.args[0] for c in self.assistant.dire.call_args_list]
-        self.assertEqual([d for d in dits if d.startswith("éteins")], ["éteins Divan", "éteins lit"])
+        self.assertEqual(sorted(d for d in dits if d.startswith("éteins")), ["éteins Divan", "éteins lit"])
+        self.assertFalse(tuile.allume)
+        tuile.ouvrir()
+        self.assertEqual(set(self.f._objets), {("Salon", a["nom"]) for a in lampes})
 
     def test_autres(self):
         self.reponses["quelle est la température de Clim ?"] = "Le chauffage est réglé sur 22,5 degrés, avec une température actuelle de 25 degrés."
         self.f._aller("Autres")
-        self.attendre(lambda: "22,5" in self.etat("Salon", "Clim"))
-        self.assertIsNone(self.f._objets["Salon", "Sapin"]["reglages"])
-        clim = self.f._objets["Salon", "Clim"]
-        clim["reglages"].invoke()
-        plus = dict(self.boutons(clim["panneau"]))["+"]
+        self.attendre(lambda: "25" in self.f._objets["Salon", "Clim"].detail)
+        self.assertIsNone(self.f._objets["Salon", "Sapin"].ouvrir)
+        self.f._objets["Salon", "Clim"].ouvrir()
+        plus = dict(self.boutons(self.f.page))["+"]
         plus.invoke()
         plus.invoke()
+        dict(self.boutons(self.f.page))["‹  Retour"].invoke()  # quitter la page n'annule pas la demande
         self.attendre(lambda: any(c.args[0] == "règle Clim sur 23,5 degrés" for c in self.assistant.dire.call_args_list))
         self.assertFalse(any("sur 23 " in c.args[0] for c in self.assistant.dire.call_args_list))
 
     def test_couleur(self):
-        o = self.f._objets["Salon", "Divan"]
-        o["reglages"].invoke()
-        [b for _, b in self.boutons(o["panneau"])][7].invoke()
+        self.f._objets["Salon", "Divan"].ouvrir()
+        couleurs = [b for texte, b in self.boutons(self.f.page) if not texte]
+        couleurs[list(ap.COULEURS).index("Bleu")].invoke()
         self.attendre(lambda: any(c.args[0] == "change la couleur de Divan en bleu" for c in self.assistant.dire.call_args_list))
+
+    def test_intensite_puis_retour(self):
+        self.f._ouvrir(self.appareil("Divan"))
+        curseur = next(c for l in self.f.page.winfo_children()[1].winfo_children()[-1].winfo_children()
+                       for c in l.winfo_children() if isinstance(c, ctk.CTkSlider))
+        curseur.set(30)
+        curseur._bouge(30)
+        self.f._ouvrir(None)
+        attendu = ap.phrase("Divan", "luminosite", 30)
+        self.attendre(lambda: any(c.args[0] == attendu for c in self.assistant.dire.call_args_list))
+
+    def test_feuillets(self):
+        self.f._place = 1, 1
+        self.f._ouvrir(None)
+        vus = set(self.f._tuiles_pieces) | {p for p, _ in self.f._objets}
+        while dict(self.boutons(self.f.page))["Suivant  ›"].cget("state") == "normal":
+            dict(self.boutons(self.f.page))["Suivant  ›"].invoke()
+            vus |= set(self.f._tuiles_pieces) | {p for p, _ in self.f._objets}
+        self.assertEqual(vus, {a["piece"] for a in self.f._appareils if a["type"] == ap.LUMIERE})
+
+    def test_reglages_du_programme(self):
+        self.f._aller("Réglages")
+        self.maj.verifier.return_value = None
+        self.f.b_verifier.invoke()
+        self.attendre(lambda: "à jour" in self.f.message.cget("text"))
+        source = Path(config.DOSSIER, "photo.jpg")
+        Image.new("RGB", (900, 1500), "red").save(source)
+        with patch("overdomo.fenetre.filedialog.askopenfilename", return_value=str(source)):
+            self.f._choisir_decor()
+        self.assertTrue(Path(config.DOSSIER, "decor.png").exists())
+        dict(self.boutons(self.f.page))["Retirer"].invoke()
+        self.f.update()
+        self.assertFalse(Path(config.DOSSIER, "decor.png").exists())
+        self.assertTrue(source.exists())
+        source.unlink()
 
     def test_bouton_reapparait_a_l_expiration(self):
         self.assertFalse(self.f.c_google.winfo_manager())
@@ -324,7 +371,7 @@ class TestFenetre(unittest.TestCase):
     def test_sans_appareil(self):
         config.enregistrer(config.DEFAUT)
         self.f._construire()
-        self.assertIn("Récupérer mes appareils", dict(self.boutons(self.f._pages["Lumière"])))
+        self.assertIn("Récupérer mes appareils", dict(self.boutons(self.f.page)))
 
     def test_enceinte(self):
         self.f._aller("Son")
@@ -457,7 +504,7 @@ class TestFenetre(unittest.TestCase):
 
     def test_erreur_affichee(self):
         self.assistant.dire.side_effect = OverDomoError("panne")
-        bouton = self.f._objets["Salon", "Divan"]["on"]
+        bouton = self.f._objets["Salon", "Divan"]
         bouton.invoke()
         self.attendre(lambda: self.f.message.cget("text") == "panne" and bouton.cget("state") == "normal")
 
