@@ -1010,9 +1010,10 @@ class TestFenetre(unittest.TestCase):
             self.f.choisir_service(service)
             for reponse, attendu in (("Je la lance sur Cuisine…", "Je la lance"), ("", "pas répondu")):
                 self.reponses[demande] = reponse
+                self.assistant.dire.reset_mock()
                 agir()
                 self.attendre(lambda: attendu in self.f.message.cget("text"))
-                self.assistant.dire.assert_called_with(demande)
+                self.assertEqual(self.dits().count((demande,)), 1)  # jamais répétée : la musique repartirait
         self.assertEqual(config.charger()["service"], "Spotify")
 
     @staticmethod
@@ -1144,6 +1145,21 @@ class TestFenetre(unittest.TestCase):
             self.messages.clear()
             lancer()
             self.attendre(lambda: any("YouTube Music Premium n'est pas actif" in m for m in self.messages))
+
+    def test_silence_explique(self):
+        """Google muet partout : trop de demandes. Muet seulement sur la maison : ce compte n'en fait pas partie."""
+        salon = self.deux_enceintes()[0]["recherche"]
+        salon.choisir("Musique")
+        titre = {**annuaires._choix("titre", "T", ident=1), "artiste": "A", "artiste_id": 1}
+        for heure, attendu in (("", "trop de demandes"), ("20:24", "pas accès à ta maison")):
+            self.assistant.dire.side_effect = lambda q, langue=None: heure if "heure" in q else ""
+            for lancer in (lambda: salon._agir("lancer", titre), lambda: self.f._enchainer("u1", [titre] * 3),
+                           lambda: self.f._lire_etats("Lumière")):
+                self.messages.clear()
+                lancer()
+                self.attendre(lambda: any(attendu in m for m in self.messages))
+                self.attendre(lambda: not salon._occupe)
+                self.assertEqual(self.f._playlists, {})
 
     def test_playlist_refusee(self):
         self.deux_enceintes()

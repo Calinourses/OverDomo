@@ -28,6 +28,8 @@ PAGES = {  # onglet : icône, sous-titre
     "Réglages": (dessin.REGLER, "Apparence, appareils et mises à jour")}
 ICONES = {ap.LUMIERE: dessin.LAMPE, ap.PRISE: dessin.PRISE, ap.CLIM: dessin.CLIM, ap.TELE: dessin.TELE}
 TOUTES = "toutes"
+SANS_MAISON = ("Le compte Google connecté n'a pas accès à ta maison. Invite-le dans l'application Google Home, puis accepte "
+               "l'invitation avec lui.")
 LIMITE = "Google ne répond plus pour l'instant : trop de demandes en peu de temps. Réessaie plus tard."
 MINUTEURS = {"Jamais": 0, "15 min": 15, "30 min": 30, "1 heure": 60, "2 heures": 120}
 
@@ -560,7 +562,15 @@ class Fenetre(ctk.CTk):
             elif "station" in reponse.lower():
                 self.dire(f"{annonce}. {ecoute.STATION.format(self.service)}")
 
-        self.tache(lambda: self.assistant.dire(phrase), bouton, repondu)
+        def demander():
+            try:
+                return self.demander(phrase)
+            except OverDomoError:  # rien ne jouera : le message dit pourquoi
+                if self._playlists.get(ident) is playlist:
+                    del self._playlists[ident]
+                raise
+
+        self.tache(demander, bouton, repondu)
 
     def _suite_playlist(self, ident, suite):
         if suite == SUIVANT:
@@ -1298,7 +1308,7 @@ class Fenetre(ctk.CTk):
              "jamais, et ton compte actuel reste connecté tant que le nouveau n'est pas accepté.", pady=(4, 14))
         self._texte(p, "Pour utiliser un autre compte", gras=True).pack(fill="x")
         for texte, bouton, adresse in (
-                ("1. Invite-le dans ta maison Google Home, sinon il ne verra pas tes appareils.", None, None),
+                ("1. Dans Google Home, invite-le dans ta maison, puis accepte l'invitation avec lui.", None, None),
                 ("2. Autorise-le chez Google : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
                  "https://console.cloud.google.com/auth/audience"),
                 ("3. Pour choisir un titre exact, il lui faut YouTube Music Premium.", "Voir ses abonnements",
@@ -1435,9 +1445,19 @@ class Fenetre(ctk.CTk):
         return self.assistant.dire(*demande) or self.assistant.dire(*demande)
 
     def _verifier_silence(self, repond=False):
-        """Google se tait sans erreur quand sa limite est atteinte : une question sûre permet de le savoir."""
-        if not repond and not self.assistant.dire(ap.COMPTAGES["total"]):
-            raise OverDomoError(LIMITE)
+        """Google se tait sans erreur quand sa limite est atteinte, ou quand le compte n'est pas dans la maison.
+
+        Au-delà de la limite, il ne donne même plus l'heure.
+        """
+        if not repond and not self._insister(ap.COMPTAGES["total"]):
+            raise OverDomoError(SANS_MAISON if self._insister("quelle heure est-il ?") else LIMITE)
+
+    def demander(self, phrase):
+        """Demande à ne pas répéter, comme lancer une écoute ; explique un silence. À appeler hors du fil graphique."""
+        reponse = self.assistant.dire(phrase)
+        if not reponse:
+            self._verifier_silence()
+        return reponse
 
     # --- Nouveaux appareils ---
 

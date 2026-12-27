@@ -28,7 +28,7 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 
 ### Changer de compte
 
-**Réglages**, puis **Changer de compte** : écris l'adresse du compte, puis tape son mot de passe sur la page de Google. OverDomo ne voit jamais ce mot de passe. Le nouveau compte doit faire partie de la maison Google Home. Si l'application est restée en mode test, ajoute aussi son adresse dans **Audience**, **Utilisateurs tests**.
+**Réglages**, puis **Changer de compte** : écris l'adresse du compte, puis tape son mot de passe sur la page de Google. OverDomo ne voit jamais ce mot de passe. Le nouveau compte doit faire partie de la maison : invite-le dans l'application Google Home, puis accepte l'invitation avec lui. Sinon, Google ne répond à aucune question sur tes appareils, et OverDomo l'indique. Si l'application est restée en mode test, ajoute aussi son adresse dans **Audience**, **Utilisateurs tests**.
 
 ## Les onglets
 

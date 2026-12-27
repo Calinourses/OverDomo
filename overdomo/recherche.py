@@ -231,7 +231,7 @@ class Recherche(ctk.CTkFrame):
             self.fenetre.dire(reponse or "Google n'a pas répondu. Si rien ne démarre, réessaie.",
                               erreur=not reponse or ap.refus(reponse))
 
-        self._faire("Je demande à Google…", lambda: self.fenetre.assistant.dire(phrase), reussi)
+        self._faire("Je demande à Google…", lambda: self.fenetre.demander(phrase), reussi)
 
     def _ouvrir(self, choix):
         """Montre les derniers épisodes d'un podcast."""
