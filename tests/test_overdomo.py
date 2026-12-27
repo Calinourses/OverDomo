@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import io
+import itertools
 import json
 import os
 import tempfile
@@ -22,14 +23,16 @@ import requests
 from PIL import Image
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from google.auth.exceptions import RefreshError
+from google.oauth2.credentials import Credentials
 
 from overdomo import OverDomoError, config, misesajour
 from overdomo import appareils as ap
 from overdomo import annuaires, ecoute
 from overdomo.dessin import Bouton, Choix, Tuile
-from overdomo.assistant import Assistant, html_en_texte
+from overdomo.assistant import IDENTITE, SCOPES, Assistant, html_en_texte
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
+from overdomo.playlist import ECHEC, INTERROMPUE, SUIVANT, Playlist
 from overdomo.themes import THEMES
 
 
@@ -38,7 +41,8 @@ def connu(nom):
 
 
 def vider_annuaires():
-    for cache in (annuaires.chercher_annuaire, annuaires._radios_du_style, annuaires._podcasts_du_style, annuaires._artistes_proches):
+    for cache in (annuaires.chercher_annuaire, annuaires._radios_du_style, annuaires._podcasts_du_style, annuaires._artistes_proches,
+                  annuaires._titres_autour):
         cache.cache_clear()
 
 
@@ -63,9 +67,51 @@ class TestAssistant(unittest.TestCase):
             a.dire("allume")
         self.assertFalse(a.connecte())
         with patch.object(config, "secret_client"), patch("google_auth_oauthlib.flow.InstalledAppFlow") as flux:
-            flux.from_client_secrets_file.return_value.run_local_server.return_value.to_json.return_value = "{}"
-            a.connecter()
+            lancer = flux.from_client_secrets_file.return_value.run_local_server
+            identite = base64.urlsafe_b64encode(json.dumps({"email": "autre@exemple.test"}).encode()).decode().rstrip("=")
+            for jeton, adresse in ((f"x.{identite}.x", "autre@exemple.test"), (None, ""), ("illisible", "")):
+                lancer.return_value = Credentials("t", "r", id_token=jeton)
+                a.connecter()
+                self.assertEqual((a.connecte(), a.compte()), (True, adresse))
+            self.assertNotIn("login_hint", lancer.call_args.kwargs)
+            self.assertIn("select_account", lancer.call_args.kwargs["prompt"])
+            lancer.side_effect = Warning("Scope has changed")  # une case décochée chez Google
+            with self.assertRaisesRegex(OverDomoError, "coche"):
+                a.connecter()
         self.assertTrue(a.connecte())
+
+    def test_compte_garde_apres_renouvellement(self):
+        """Un jeton d'une ancienne version, sans adresse, sert encore ; l'adresse survit au renouvellement."""
+        a = Assistant("fr-FR")
+        self.addCleanup(a._jeton.unlink, missing_ok=True)
+        base = {"client_id": "x", "client_secret": "x", "refresh_token": "x"}
+        for compte in ("", "moi@exemple.test"):
+            config.ecrire(a._jeton, json.dumps({**base, "scopes": [*IDENTITE, *SCOPES], **({"account": compte} if compte else {})}))
+            a._oublier()
+            with patch("google.oauth2.credentials.Credentials.refresh") as renouveler:
+                self.assertEqual(a._identifiants().scopes, SCOPES)  # rien de plus que ce qu'un ancien jeton permet
+                renouveler.assert_called_once()
+            self.assertEqual(a.compte(), compte)
+
+    def test_connexion_annulee(self):
+        """Le vrai serveur local attend la réponse de Google ; Annuler le libère et garde le compte actuel."""
+        a = Assistant("fr-FR")
+        a.annuler()  # rien en cours : sans effet
+        self.addCleanup(a._jeton.unlink, missing_ok=True)
+        config.ecrire(a._jeton, json.dumps({"account": "moi@exemple.test"}))
+        secret = config.DOSSIER / "client_secret_test.json"
+        self.addCleanup(secret.unlink, missing_ok=True)
+        config.ecrire(secret, json.dumps({"installed": {"client_id": "c", "client_secret": "s", "token_uri": "https://x.test/t",
+                                                        "auth_uri": "https://x.test/a", "redirect_uris": ["http://localhost"]}}))
+        with patch.object(config, "secret_client", return_value=secret), patch("webbrowser.get") as navigateur:
+            navigateur.return_value.open.side_effect = lambda *_, **__: threading.Timer(0.2, a.annuler).start()
+            with self.assertRaisesRegex(OverDomoError, "annulée"):
+                a.connecter("autre@exemple.test")
+        adresse = navigateur.return_value.open.call_args.args[0]
+        self.assertIn("login_hint=autre%40exemple.test", adresse)
+        self.assertNotIn("select_account", adresse)
+        self.assertEqual(a.compte(), "moi@exemple.test")
+        self.assertTrue(a._connexion.acquire(blocking=False))  # on peut recommencer
 
     def test_envoi_et_repli_html(self):
         with patch.object(Assistant, "_identifiants"), patch("gassist_text.TextAssistant") as T:
@@ -398,10 +444,94 @@ class TestAnnuaires(unittest.TestCase):
         self.assertEqual([c["nom"] for c in annuaires.propositions("Musique", [])], ["Du moment"])
 
 
+    def test_composer(self):
+        def titres(nom, ident, n):
+            return {"data": [{"title": f"{nom} {i}", "id": ident * 100 + i, "artist": {"name": nom, "id": ident}} for i in range(n)]}
+
+        self.reponses = {"artist/1/top": titres("Un", 1, 25), "artist/2/top": titres("Deux", 2, 25),
+                         "artist/1/radio": titres("Proche", 3, 25), "artist/2/radio": titres("Voisin", 4, 25)}
+        favoris = [annuaires._choix("artiste", "Un", ident=1),
+                   {**annuaires._choix("titre", "Deux 3 (Remasterisé)", ident=9), "artiste": "Deux", "artiste_id": 2}]
+        l = annuaires.composer(favoris)
+        self.assertEqual(len(l), annuaires.PROPOSITIONS)
+        self.assertEqual(len({(ecoute.sans_details(t["nom"]), t["artiste"]) for t in l}), len(l))
+        self.assertIn(favoris[1], l)  # le titre favori, sans sa copie
+        self.assertEqual({t["artiste"] for t in l}, {"Un", "Deux", "Proche", "Voisin"})
+        for artistes in (*itertools.permutations("AAABBC"), "AABB", "AAB", [t["artiste"] for t in l]):
+            ordre = [t["artiste"] for t in annuaires._alterner([{"artiste": a} for a in artistes])]
+            self.assertEqual(sorted(ordre), sorted(artistes))
+            self.assertTrue(all(a != b for a, b in zip(ordre, ordre[1:])), ordre)
+        self.assertEqual(len(annuaires._alterner([{"artiste": "A"}] * 3)), 3)
+        self.assertEqual(annuaires.composer([]), [])
+
+
+class TestPlaylist(unittest.TestCase):
+    def setUp(self):
+        self.heure = 1000.0
+        patch("overdomo.playlist.time.time", side_effect=lambda: self.heure).start()
+        self.addCleanup(patch.stopall)
+        self.p = Playlist(["a", "b", "c"])
+        self.p.demande({"titre": "Avant", "position": 50})
+
+    def voir(self, titre, position, duree=200, etat="PLAYING", apres=0):
+        self.heure += apres
+        return self.p.suivre({"titre": titre, "position": position, "duree": duree, "etat": etat})
+
+    def test_enchainement(self):
+        self.assertIsNone(self.voir("Avant", 52, apres=2))  # l'ancien titre joue encore
+        self.assertIsNone(self.voir("A", 1, apres=2))
+        self.assertIsNone(self.voir("A", 100, apres=99))
+        self.assertIsNone(self.voir("A", 198, etat="PAUSED", apres=98))
+        self.assertEqual(self.voir("A", 198), SUIVANT)
+
+    def test_meme_titre_redemande(self):
+        self.voir("Avant", 1, apres=2)
+        self.assertEqual(self.voir("Avant", 199, apres=198), SUIVANT)
+
+    def test_publicite_puis_titre(self):
+        self.voir("Pub", 1, 20, apres=2)
+        self.assertIsNone(self.voir("Pub", 19, 20, apres=18))
+        self.assertIsNone(self.voir("A", 0, apres=2))
+        self.assertIsNone(self.voir("A", 50, apres=50))
+
+    def test_le_service_enchaine_seul(self):
+        self.voir("A", 1, apres=2)
+        self.voir("A", 190, apres=189)
+        self.assertEqual(self.voir("Autre", 0, apres=8), SUIVANT)
+        self.p.demande({"titre": "Autre", "position": 1})
+        self.voir("Encore autre", 0, apres=1)
+        self.assertIsNone(self.voir("B", 0, apres=2))  # notre titre arrive juste après l'enchaînement automatique
+
+    def test_autre_ecoute_lancee(self):
+        self.voir("A", 1, apres=2)
+        self.voir("A", 60, apres=59)
+        self.assertEqual(self.voir("Radio", 0, None, apres=1), INTERROMPUE)
+
+    def test_arret(self):
+        self.voir("A", 1, apres=2)
+        self.voir("A", 60, apres=59)
+        self.assertIsNone(self.voir(None, None, None, None, apres=1))  # coupure brève
+        self.assertIsNone(self.voir("A", 62, apres=2))
+        self.assertIsNone(self.voir(None, None, None, None, apres=1))
+        self.assertEqual(self.voir(None, None, None, None, apres=6), INTERROMPUE)
+
+    def test_fin_sans_enchainement(self):
+        self.voir("A", 1, apres=2)
+        self.voir("A", 190, apres=189)
+        self.assertEqual(self.voir(None, None, None, "IDLE", apres=9), SUIVANT)
+
+    def test_rien_ne_demarre(self):
+        for attendu in (SUIVANT, SUIVANT, ECHEC):
+            self.assertIsNone(self.voir(None, None, None, None, apres=10))
+            self.assertEqual(self.voir(None, None, None, None, apres=20), attendu)
+            self.p.demande({"titre": None, "position": None})
+
+
 class TestFenetre(unittest.TestCase):
     def setUp(self):
         self.assistant, self.enceintes, self.maj = MagicMock(), MagicMock(), MagicMock(disponible=None)
         self.assistant.connecte.return_value, self.assistant.expire = True, False
+        self.assistant.compte.return_value = "moi@exemple.test"
         self.enceintes.lister.return_value = [{
             "id": "u1", "nom": "Salon", "modele": "Nest", "pret": True, "volume": 42, "muet": True,
             "etat": "PAUSED", "titre": "Morceau", "suivant": True, "precedent": False, "deplacable": True,
@@ -414,6 +544,8 @@ class TestFenetre(unittest.TestCase):
         self.addCleanup(patch.stopall)
         self.f = Fenetre(self.assistant, self.enceintes, self.maj)
         self.f.withdraw()
+        self.messages, dire = [], self.f.dire
+        self.f.dire = lambda texte, erreur=False: (self.messages.append(texte), dire(texte, erreur))[1]
         self.erreurs = []  # Tk avale les erreurs des clics et des dessins : on les retient
         self.f.report_callback_exception = lambda *e: self.erreurs.append("".join(traceback.format_exception(*e)))
 
@@ -426,7 +558,7 @@ class TestFenetre(unittest.TestCase):
     def attendre(self, condition):
         fin = time.time() + 5
         while not condition():
-            self.assertLess(time.time(), fin, "délai dépassé")
+            self.assertLess(time.time(), fin, f"délai dépassé ; derniers messages : {self.messages[-6:]}")
             self.f.update()
             time.sleep(0.01)
 
@@ -435,6 +567,11 @@ class TestFenetre(unittest.TestCase):
             if isinstance(e, (ctk.CTkButton, Bouton)):
                 yield e.cget("text"), e
             yield from self.boutons(e)
+
+    def enfants(self, parent):
+        for e in parent.winfo_children():
+            yield e
+            yield from self.enfants(e)
 
     def etat(self, piece, nom):
         return {True: "Allumé", False: "Éteint", None: ""}[self.f._objets[piece, nom].allume]
@@ -780,13 +917,34 @@ class TestFenetre(unittest.TestCase):
         self.attendre(lambda: self.f.c_google.winfo_manager())
         self.assertIn("expiré", self.f.l_google.cget("text"))
 
-        def connecter():
+        def connecter(_):
             self.assistant.connecte.return_value, self.assistant.expire = True, False
 
         self.assistant.connecter.side_effect = connecter
         self.assistant.dire.reset_mock()
         self.f.b_google.invoke()
         self.attendre(lambda: not self.f.c_google.winfo_manager() and self.assistant.dire.called)
+
+    def test_changer_de_compte(self):
+        self.f._aller("Réglages")
+        dict(self.boutons(self.f.page))["Changer de compte"].invoke()
+        champ = next(e for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkEntry))
+        boutons = dict(self.boutons(self.f.page))
+        champ.insert(0, "pas une adresse")
+        boutons["Se connecter"].invoke()
+        self.assistant.connecter.assert_not_called()
+        self.assertIn("pas complète", self.f.message.cget("text"))
+        champ.delete(0, "end")
+        champ.insert(0, " autre@exemple.test ")
+        self.assistant.connecter.side_effect = OverDomoError("Connexion annulée.")
+        boutons["Se connecter"].invoke()
+        boutons["Annuler"].invoke()
+        self.attendre(lambda: self.f.message.cget("text") == "Connexion annulée.")
+        self.assistant.annuler.assert_called_once()
+        self.assistant.connecter.side_effect = lambda adresse: setattr(self.assistant.compte, "return_value", adresse)
+        boutons["Se connecter"].invoke()
+        self.attendre(lambda: "avec autre@exemple.test" in self.f.message.cget("text"))
+        self.assertIn("autre@exemple.test", [e.cget("text") for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkLabel)])
 
     def test_nouvel_appareil(self):
         self.reponses.update({ap.COMPTAGES["total"]: "5 appareils sont éteints", ap.COMPTAGES[ap.PRISE]: "1 prise est allumée"})
@@ -870,7 +1028,7 @@ class TestFenetre(unittest.TestCase):
         with patch("overdomo.ecoute.episodes", side_effect=lambda _: time.sleep(0.1) or double):
             cuisine._agir("lancer", legend)  # un clic : le dernier épisode
             cuisine._agir("lancer", legend)  # double clic : une seule lecture
-            self.attendre(lambda: self.f.message.cget("text") == "Lecture : Titre")
+            self.attendre(lambda: "Lecture : Titre" in self.messages)
             self.enceintes.commander.assert_called_once_with("u2", "ecouter", double[0])
             cuisine._agir("ouvrir", legend)
             self.attendre(lambda: cuisine._emission and cuisine._emission[1])
@@ -916,7 +1074,7 @@ class TestFenetre(unittest.TestCase):
             for cat, favori, titre in (("Radio", "Rock", "Mes radios"), ("Podcast", "LEGEND", "Mes podcasts"),
                                        ("Musique", "Téléphone", "Mes artistes et titres")):
                 salon.choisir(cat)
-                self.assertEqual((salon.grille._sections[0]["titre"], list(self.cases(salon))), (titre, [favori]))
+                self.assertEqual((salon.grille._sections[0]["titre"], list(self.cases(salon))), (titre, ["Ma playlist"] * (cat == "Musique") + [favori]))
                 self.attendre(lambda: f"Pour {cat}" in self.cases(salon, 1))
                 self.assertEqual(bool(salon.services.winfo_manager()), cat == "Musique")
         salon.choisir("Radio")
@@ -924,6 +1082,77 @@ class TestFenetre(unittest.TestCase):
         self.assertNotIn("LEGEND", self.cases(salon))
         salon.choisir("Podcast")  # ce qui est écrit est cherché dans la nouvelle catégorie
         self.assertIn("LEGEND", self.cases(salon))
+
+    def test_playlist(self):
+        salon, cuisine = self.deux_enceintes()
+        salon, l = salon["recherche"], salon
+        salon.choisir("Musique")
+        self.assertNotIn("Ma playlist", self.cases(salon))  # rien à composer sans favori
+        titres = [{**annuaires._choix("titre", f"T{i}", ident=i), "artiste": f"A{i}", "artiste_id": i} for i in range(3)]
+        etat, demandes = self.enceintes.lister.return_value[0], []
+        self.assistant.dire.side_effect = lambda q, langue=None: demandes.append(q) if q.startswith("joue") else "D'accord"
+
+        def demande(i):
+            return f"joue T{i} de A{i} sur YouTube Music sur Salon"
+
+        with patch("overdomo.annuaires.propositions", return_value=[]), \
+                patch("overdomo.annuaires.composer", return_value=titres) as composer:
+            salon._agir("etoile", annuaires._choix("artiste", "Téléphone", ident=1))
+            choix = self.cases(salon)["Ma playlist"]["valeur"]
+            self.assistant.dire.side_effect = lambda q, langue=None: (demandes.append(q) if q.startswith("joue") else None) or "D'accord"
+            salon._agir("lancer", choix)
+            self.attendre(lambda: demandes == [demande(0)])
+            for i in (0, 1):  # chaque titre joue, puis se termine
+                etat.update(titre=f"A{i} · T{i}", etat="PLAYING", position=1.0, duree=200.0)
+                self.attendre(lambda: not self.f._playlists["u1"]._attente)
+                self.attendre(lambda: l["playlist"].cget("text") == f"Ma playlist : {i + 1} / 3")
+                etat["position"] = 198.0
+                self.attendre(lambda: len(demandes) == i + 2)
+            self.assertEqual(demandes, [demande(i) for i in range(3)])
+            l["precedent"].invoke()  # dans la playlist, pas dans celle du service
+            self.attendre(lambda: len(demandes) == 4)
+            self.assertEqual(demandes[-1], demande(1))
+            self.enceintes.commander.assert_not_called()
+            l["stop"].invoke()
+            self.attendre(lambda: self.enceintes.commander.called)
+            self.assertEqual(self.f._playlists, {})
+            salon._agir("ouvrir", choix)  # la même, à partir d'un titre
+            self.assertEqual(list(self.cases(salon)), ["Composer une autre playlist", "T0", "T1", "T2"])
+            salon._agir("lancer", titres[2])
+            self.attendre(lambda: demandes[-1] == demande(2))
+            self.assertEqual(composer.call_count, 1)
+            etat.update(titre="A2 · T2", position=1.0)
+            self.attendre(lambda: not self.f._playlists["u1"]._attente)
+            etat["position"] = 199.0
+            self.attendre(lambda: "terminée" in self.messages[-1])
+            salon._agir("lancer", self.cases(salon)["Composer une autre playlist"]["valeur"])
+            self.attendre(lambda: composer.call_count == 2)
+            salon._agir("lancer", titres[0])
+            self.assertIn("u1", self.f._playlists)
+            self.attendre(lambda: not salon._occupe)
+            salon.choisir("Radio")
+            salon._agir("lancer", connu("FIP"))  # une autre écoute arrête la playlist
+            self.assertEqual(self.f._playlists, {})
+
+    def test_station_au_lieu_du_titre(self):
+        """Sans Premium, Google le laisse entendre : on le dit clairement, pour un titre comme pour une playlist."""
+        salon = self.deux_enceintes()[0]["recherche"]
+        salon.choisir("Musique")
+        titre = {**annuaires._choix("titre", "T", ident=1), "artiste": "A", "artiste_id": 1}
+        self.reponses["joue T de A sur YouTube Music sur Salon"] = "OK, essayez cette station YouTube Music similaire à A"
+        for lancer in (lambda: salon._agir("lancer", titre), lambda: self.f._enchainer("u1", [titre])):
+            self.messages.clear()
+            lancer()
+            self.attendre(lambda: any("YouTube Music Premium n'est pas actif" in m for m in self.messages))
+
+    def test_playlist_refusee(self):
+        self.deux_enceintes()
+        titres = [{**annuaires._choix("titre", f"T{i}", ident=i), "artiste": "A", "artiste_id": 1} for i in range(9)]
+        demandes = []
+        self.assistant.dire.side_effect = lambda q, langue=None: demandes.append(q) or "Désolé, je ne trouve pas"
+        self.f._enchainer("u1", titres)
+        self.attendre(lambda: any("Playlist arrêtée" in m for m in self.messages))
+        self.assertEqual(sum(q.startswith("joue") for q in demandes), 3)
 
     def test_favoris_et_propositions(self):
         salon, cuisine = (l["recherche"] for l in self.deux_enceintes())

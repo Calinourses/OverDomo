@@ -6,22 +6,25 @@ from . import OverDomoError, annuaires, dessin, ecoute
 from . import appareils as ap
 
 ICONES = {"radio": dessin.RADIO, "google": dessin.RADIO, "podcast": dessin.MICRO, "artiste": dessin.ARTISTE,
-          "titre": dessin.NOTE, "libre": dessin.LECTURE}
+          "titre": dessin.NOTE, "libre": dessin.LECTURE, "playlist": dessin.LISTE}
+PLAYLIST = {"type": "playlist", "nom": "Ma playlist", "raison": "Composée d'après tes favoris"}
+AUTRE = {"type": "autre", "nom": "Composer une autre playlist"}
 INVITES = {"Radio": "Nom ou style de radio…", "Podcast": "Nom ou style de podcast…", "Musique": "Artiste ou titre…"}
 FAVORIS = {"Radio": ("Mes radios", "d'une radio"), "Podcast": ("Mes podcasts", "d'un podcast"),
-           "Musique": ("Mes artistes et titres", "d'un artiste ou d'un titre")}
+           "Musique": ("Mes artistes et titres", "d'un artiste ou d'un titre")}  # titre, et quoi étoiler
 ATTENTE = 350  # millisecondes sans rien écrire avant d'interroger les annuaires
 
 
 class Recherche(ctk.CTkFrame):
     """fenetre garde les favoris, communs à toutes les enceintes. lancer(écoute) s'exécute hors du fil graphique.
 
+    enchainer(titres, rang) joue une playlist ; sans titre, il arrête de suivre celle en cours.
     enceinte() donne le nom exact pour les demandes passant par Google ; sans elle, ces choix sont masqués.
     """
 
-    def __init__(self, parent, fenetre, lancer, enceinte=None):
+    def __init__(self, parent, fenetre, lancer, enchainer, enceinte=None):
         super().__init__(parent, fg_color="transparent")
-        self.fenetre, self._lancer, self._enceinte = fenetre, lancer, enceinte
+        self.fenetre, self._lancer, self._enchainer, self._enceinte = fenetre, lancer, enchainer, enceinte
         self.categorie = "Radio"
         self._texte, self._annuaire, self._emission, self._occupe, self._attente = "", None, None, False, None
 
@@ -105,10 +108,13 @@ class Recherche(ctk.CTkFrame):
 
     def _case(self, choix):
         return {"icone": ICONES[choix["type"]], "nom": choix["nom"], "detail": annuaires.detail(choix), "valeur": choix,
-                "etoile": None if choix["type"] == "libre" else self.fenetre.est_favori(choix),
-                "fleche": choix["type"] == "podcast"}
+                "etoile": None if choix["type"] in ("libre", "playlist") else self.fenetre.est_favori(choix),
+                "fleche": choix["type"] in ("podcast", "playlist")}
 
     def _sections(self):
+        if self._emission and self._emission[0] is PLAYLIST:
+            autre = {"icone": dessin.ACTUALISER, "nom": AUTRE["nom"], "detail": "D'autres titres du même style", "valeur": AUTRE}
+            return [{"titre": PLAYLIST["nom"], "retour": True, "cases": [autre, *map(self._case, self._emission[1])]}]
         if self._emission:
             choix, episodes = self._emission
             return [{"titre": choix["nom"], "retour": True, "colonnes": 1, "aide": "Chargement des épisodes…", "cases": [
@@ -120,7 +126,8 @@ class Recherche(ctk.CTkFrame):
         favoris, propositions = self.fenetre.favoris_de(self.categorie), self.fenetre.propositions.get(self.categorie)
         titre, quoi = FAVORIS[self.categorie]
         return [
-            {"titre": titre, "cases": [self._case(c) for c in self._possibles(favoris)],
+            {"titre": titre, "cases": [self._case(c) for c in [PLAYLIST] * (self.categorie == "Musique" and bool(favoris))
+                                       + self._possibles(favoris)],
              "aide": f"Clique sur l'étoile {quoi} : ton favori restera ici, et je te proposerai ce qui y ressemble."},
             {"titre": annuaires.titre_propositions(self.categorie, favoris),
              "cases": [self._case(c) for c in self._possibles(propositions or ())],
@@ -142,6 +149,12 @@ class Recherche(ctk.CTkFrame):
         elif action == "retour":
             self._emission = None
             self.montrer()
+        elif valeur is AUTRE or valeur is PLAYLIST and action == "ouvrir":
+            self._composer(self._montrer_playlist, valeur is AUTRE)
+        elif valeur is PLAYLIST:
+            self._composer(self._enchainer)
+        elif self._emission and self._emission[0] is PLAYLIST:
+            self._enchainer(self._emission[1], self._emission[1].index(valeur))  # à partir de ce titre
         elif action == "ouvrir":
             self._ouvrir(valeur)
         elif "jour" in valeur:
@@ -174,7 +187,28 @@ class Recherche(ctk.CTkFrame):
 
         self.fenetre.tache(executer, fini=fini)
 
+    def _composer(self, fini, autre=False):
+        """Donne la playlist à fini : la dernière composée, ou une nouvelle."""
+        if self.fenetre.playlist and not autre:
+            return fini(self.fenetre.playlist)
+        favoris = self.fenetre.favoris_de("Musique")
+
+        def composee(titres):
+            self.fenetre.playlist = titres
+            if not titres:
+                self.fenetre.dire("Aucun titre trouvé pour ces favoris.", erreur=True)
+            elif self.winfo_exists():
+                self.fenetre.dire("")
+                fini(titres)
+
+        self._faire("Je compose ta playlist…", lambda: annuaires.composer(favoris), composee)
+
+    def _montrer_playlist(self, titres):
+        self._emission = PLAYLIST, titres
+        self.montrer()
+
     def _jouer(self, annonce, trouver):
+        self._enchainer(())
         def lancer():
             media = trouver()
             self._lancer(media)
@@ -184,6 +218,7 @@ class Recherche(ctk.CTkFrame):
 
     def _demander(self, choix):
         """Fait lancer par Google une radio, un artiste ou un titre, et affiche sa réponse."""
+        self._enchainer(())
         nom = self._texte if choix["type"] == "libre" else choix["nom"]
         if annuaires.categorie(choix) == "Radio" or self.categorie == "Radio":
             phrase = ecoute.demande_radio(nom, self._enceinte())
@@ -191,6 +226,8 @@ class Recherche(ctk.CTkFrame):
             phrase = ecoute.demande_musique(nom, self.fenetre.service, self._enceinte(), choix.get("artiste", ""))
 
         def reussi(reponse):
+            if choix["type"] == "titre" and "station" in reponse.lower():
+                reponse = ecoute.STATION.format(self.fenetre.service)
             self.fenetre.dire(reponse or "Google n'a pas répondu. Si rien ne démarre, réessaie.",
                               erreur=not reponse or ap.refus(reponse))
 

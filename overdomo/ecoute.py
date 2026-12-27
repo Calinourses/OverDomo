@@ -71,15 +71,20 @@ PODCASTS = {
     "Transfert": (_AUDIOMEANS.format("f02d124c-01fa-4ddc-a6fe-9363f52c58bc"), 1567870398, "1324"),
     "Un jour dans l'histoire (RTBF)": (_AUDIOMEANS.format("6fb5b06a-59ac-473f-a5a7-e4ed3b568346"), 698140598, "1487"),
 }
+STATION = "Google joue une station au lieu du titre : {} Premium n'est pas actif sur le compte connecté."
 SERVICES = ("Spotify", "YouTube Music")
 EPISODES = 20
 _TAILLE_MAX = 5_000_000
 
 
+def sans_details(titre: str) -> str:
+    return " ".join(re.sub(r"[(\[].*?[)\]]", " ", titre).split()) or titre
+
+
 def demande_musique(texte: str, service: str, enceinte: str, artiste: str = "") -> str:
     """Phrase pour l'Assistant, qui lance lui-même le service sur l'enceinte."""
     if artiste:  # « Un autre monde (Remasterisé) » se demande sans les parenthèses
-        texte = f"{re.sub(r'[(\[].*?[)\]]', ' ', texte).strip() or texte} de {artiste}"
+        texte = f"{sans_details(texte)} de {artiste}"
     return f"joue {' '.join(texte.split())} sur {service} sur {enceinte}"
 
 

@@ -1,6 +1,7 @@
 """Fenêtre principale."""
 
 import queue
+import re
 import threading
 import time
 import tkinter
@@ -13,6 +14,7 @@ import customtkinter as ctk
 from . import VERSION, OverDomoError, annuaires, config, ecoute
 from . import appareils as ap
 from . import dessin
+from .playlist import ECHEC, SUIVANT, Playlist
 from .recherche import Recherche
 from .themes import DEFAUT, THEMES
 
@@ -95,6 +97,7 @@ class Fenetre(ctk.CTk):
         self._enceinte = None  # enceinte choisie dans l'onglet Son
         self._nouveaux = None  # (phrase, comptes) si des appareils sont apparus
         self._minuteurs = {}  # enceinte : heure de l'arrêt automatique
+        self.playlist, self._playlists = None, {}  # la dernière composée, et celles en cours par enceinte
         self.title("OverDomo")
         self.iconbitmap(str(ICONE))
         self.geometry("1100x800")
@@ -378,15 +381,15 @@ class Fenetre(ctk.CTk):
         self._texte(ligne, "Toutes les enceintes", gras=True, taille=16).pack(side="left")
         self._texte(ligne, "Le même choix se lance partout.", self.t.pale).pack(side="left", padx=16)
         arret = self._bouton(ligne, "Tout arrêter", width=110)
-        arret.configure(command=lambda: self.tache(lambda: self._partout("stop"), arret))
+        arret.configure(command=lambda: (self._playlists.clear(), self.tache(lambda: self._partout("stop"), arret)))
         arret.pack(side="right")
-        recherche = self._chercher(p, lambda media: self._partout("ecouter", media))
+        recherche = self._chercher(p, lambda media: self._partout("ecouter", media), lambda *_: self._playlists.clear())
         self._ajouter_tuile({"panneau": cadre, "recherche": recherche}, TOUTES, dessin.MAISON, "Toutes", "Même écoute")
 
     # --- Favoris et propositions, communs à toutes les enceintes ---
 
-    def _chercher(self, parent, lancer, enceinte=None):
-        recherche = Recherche(parent, self, lancer, enceinte)
+    def _chercher(self, parent, lancer, enchainer, enceinte=None):
+        recherche = Recherche(parent, self, lancer, enchainer, enceinte)
         recherche.pack(side="bottom", fill="both", expand=True, pady=(12, 0))  # sous les commandes, affichées plus tard
         self._recherches.append(recherche)
         return recherche
@@ -402,6 +405,8 @@ class Fenetre(ctk.CTk):
         ajout = len(reste) == len(self.favoris)
         self.favoris = [*reste, choix] if ajout else reste
         config.enregistrer({**config.charger(), "favoris": self.favoris})
+        if choix not in (self.playlist or ()):
+            self.playlist = None  # la prochaine suivra les nouveaux favoris
         self.dire(f"{choix['nom']} est dans tes favoris." if ajout else f"{choix['nom']} n'est plus dans tes favoris.")
         self.proposer(annuaires.categorie(choix))
         self._montrer_recherches()
@@ -460,6 +465,10 @@ class Fenetre(ctk.CTk):
         l["commandes"] = bas = ctk.CTkFrame(cadre, fg_color="transparent")
 
         def commande(bouton, action, valeur=None):
+            if action == "stop":
+                self._playlists.pop(ident, None)
+            elif action in ("suivant", "precedent") and ident in self._playlists:
+                return self._avancer(ident, 1 if action == "suivant" else -1, bouton)
             self.tache(lambda: self.enceintes.commander(ident, action, valeur), bouton)
 
         l["volume"] = self._curseur(bas, lambda v: commande(None, "volume", v))
@@ -486,10 +495,11 @@ class Fenetre(ctk.CTk):
             b = l[cle] = self._bouton(lecture, texte, width=64)
             b.configure(command=lambda p=pas, b=b: commande(b, "position", (l["position"] or 0) + p))
         l["barre"] = self._curseur(lecture, lambda v: commande(None, "position", (l["duree"] or 0) * v / 100))
-        l["temps"] = self._texte(lecture, couleur=self.t.pale)
+        l["temps"], l["playlist"] = self._texte(lecture, couleur=self.t.pale), self._texte(lecture, couleur=self.t.titre)
 
         l["recherche"] = self._chercher(
-            cadre, lambda media: self.enceintes.commander(ident, "ecouter", media), lambda: l["nom_exact"])
+            cadre, lambda media: self.enceintes.commander(ident, "ecouter", media),
+            lambda titres, rang=0: self._enchainer(ident, titres, rang), lambda: l["nom_exact"])
         self._ajouter_tuile(l, ident, dessin.SON, "")
 
     def _programmer(self, ident, minutes):
@@ -503,6 +513,7 @@ class Fenetre(ctk.CTk):
         for ident, fin in list(self._minuteurs.items()):
             if time.time() >= fin:
                 del self._minuteurs[ident]
+                self._playlists.pop(ident, None)
                 self.tache(lambda i=ident: self.enceintes.commander(i, "stop"),
                            fini=lambda _: self.dire("Arrêt automatique de l'enceinte."))
 
@@ -511,6 +522,57 @@ class Fenetre(ctk.CTk):
         for e in self.enceintes.lister():
             if e["pret"] and (action == "ecouter" or e["etat"] in ETATS):
                 self.enceintes.commander(e["id"], action, valeur)
+
+    # --- Playlist : Google lance un titre à la fois, OverDomo demande le suivant ---
+
+    def _enchainer(self, ident, titres, rang=0):
+        """Joue ces titres à la suite sur l'enceinte ; sans titre, arrête seulement de suivre la playlist en cours."""
+        self._playlists.pop(ident, None)
+        if titres:
+            self._playlists[ident] = Playlist(titres, rang)
+            self._demander_titre(ident)
+
+    def _avancer(self, ident, pas, bouton=None):
+        playlist = self._playlists[ident]
+        if playlist.rang + pas >= len(playlist.titres):
+            del self._playlists[ident]
+            return self.dire("Ta playlist est terminée.")
+        playlist.rang = max(0, playlist.rang + pas)
+        self._demander_titre(ident, bouton)
+
+    def _demander_titre(self, ident, bouton=None):
+        playlist = self._playlists[ident]
+        rang, titre = playlist.rang, playlist.titre
+        enceinte = next((e for e in self.enceintes.lister() if e["id"] == ident), None)
+        if not enceinte:
+            del self._playlists[ident]
+            return self.dire("Enceinte introuvable sur le réseau.", erreur=True)
+        playlist.demande(enceinte)
+        annonce = f"Ma playlist, {rang + 1} / {len(playlist.titres)} : {titre['nom']} de {titre['artiste']}"
+        self.dire(annonce)
+        phrase = ecoute.demande_musique(titre["nom"], self.service, enceinte["nom"], titre["artiste"])
+
+        def repondu(reponse):
+            if self._playlists.get(ident) is not playlist or playlist.rang != rang:
+                return  # arrêtée, ou déjà plus loin
+            if ap.refus(reponse):
+                self._suite_playlist(ident, playlist.rate())
+            elif "station" in reponse.lower():
+                self.dire(f"{annonce}. {ecoute.STATION.format(self.service)}")
+
+        self.tache(lambda: self.assistant.dire(phrase), bouton, repondu)
+
+    def _suite_playlist(self, ident, suite):
+        if suite == SUIVANT:
+            return self._avancer(ident, 1)
+        del self._playlists[ident]
+        self.dire("Playlist arrêtée : Google n'arrive pas à lancer ses titres." if suite == ECHEC
+                  else "Playlist arrêtée : l'enceinte joue autre chose.", erreur=suite == ECHEC)
+
+    def _suivre_playlists(self):
+        for e in self.enceintes.lister() if self._playlists else ():
+            if e["id"] in self._playlists and (suite := self._playlists[e["id"]].suivre(e)):
+                self._suite_playlist(e["id"], suite)
 
     # --- Actualisation ---
 
@@ -530,6 +592,7 @@ class Fenetre(ctk.CTk):
         if self.assistant.connecte() and not maj and not self._nouveaux:
             self.avis.configure(height=1)
         self._surveiller_minuteurs()
+        self._suivre_playlists()
         if self._page_enceintes and self._onglet == "Son":
             self._actualiser_enceintes()
 
@@ -565,12 +628,14 @@ class Fenetre(ctk.CTk):
             for bouton in (l["pause"], l["stop"]):
                 self._montrer(bouton, bool(etat), side="left", padx=(8, 0))
             l["position"], l["duree"] = e["position"], e["duree"]
-            deplacable = bool(etat) and e["deplacable"]
-            self._montrer(l["lecture"], bool(etat) and (deplacable or e["suivant"] or e["precedent"]),
+            deplacable, playlist = bool(etat) and e["deplacable"], self._playlists.get(e["id"])
+            self._montrer(l["lecture"], bool(etat) and (deplacable or e["suivant"] or e["precedent"] or bool(playlist)),
                           fill="x", pady=(6, 0))
-            for cle, visible in (("precedent", e["precedent"]), ("suivant", e["suivant"]), ("reculer", deplacable),
-                                 ("avancer", deplacable), ("barre", deplacable), ("temps", deplacable)):
+            for cle, visible in (("precedent", e["precedent"] or playlist), ("suivant", e["suivant"] or playlist), ("reculer", deplacable),
+                                 ("avancer", deplacable), ("barre", deplacable), ("temps", deplacable), ("playlist", playlist)):
                 self._montrer(l[cle], visible, side="left", padx=(0, 8))
+            if playlist:
+                self._ecrire(l["playlist"], f"Ma playlist : {playlist.rang + 1} / {len(playlist.titres)}")
             if deplacable:
                 l["barre"].actualiser(min(100, 100 * (e["position"] or 0) / e["duree"]))
                 self._ecrire(l["temps"], f"{duree(e['position'])} / {duree(e['duree'])}")
@@ -1182,6 +1247,8 @@ class Fenetre(ctk.CTk):
         self._bouton(ligne, "Choisir", self._choisir_decor, width=106).pack(side="right")
         if (config.DOSSIER / "decor.png").exists():
             self._bouton(ligne, "Retirer", self._retirer_decor, width=106).pack(side="right", padx=(0, 8))
+        self._bouton(reglage("Compte Google", self._compte_google()), "Changer de compte" if self.assistant.connecte() else
+                     "Se connecter", lambda: self._ouvrir(("compte",)), width=220).pack(side="right")
         self._bouton(reglage("Mes appareils", f"{len(self._appareils)} appareils dans la liste"), "Mettre à jour la liste",
                      self._fenetre_import, width=220).pack(side="right")
         self._bouton(reglage("Commande vocale", "Savoir quels appareils Google comprend à la voix"), "Vérifier mes appareils",
@@ -1193,6 +1260,53 @@ class Fenetre(ctk.CTk):
         self.b_verifier = self._bouton(reglage("Mises à jour", f"OverDomo {VERSION}"), "Rechercher une mise à jour",
                                        self._verifier, width=220)
         self.b_verifier.pack(side="right")
+
+    def _compte_google(self):
+        if not self.assistant.connecte():
+            return "Pas connecté"
+        return self.assistant.compte() or "Connecté"
+
+    def _page_compte(self):
+        p, _ = self._formulaire("Compte Google", dessin.REGLER, None)
+
+        def aide(texte, **pack):
+            l = self._texte(p, texte, self.t.pale, taille=12)
+            l.configure(justify="left", wraplength=690)
+            l.pack(fill="x", **pack)
+
+        ligne = self._ligne(p, pady=(0, 4))
+        self._texte(ligne, "Compte utilisé", self.t.pale).pack(side="left")
+        self._texte(ligne, self._compte_google(), gras=True).pack(side="left", padx=10)
+        ligne = self._ligne(p, pady=4)
+        champ = self._entree(ligne, "Ton login : adresse e-mail du compte Google")
+        connecter = self._bouton(ligne, "Se connecter", principal=True, width=130)
+        annuler = self._bouton(ligne, "Annuler", self.assistant.annuler, width=106)
+        annuler.pack(side="right", padx=(8, 0))
+        connecter.pack(side="right", padx=(8, 0))
+        champ.pack(side="left", fill="x", expand=True)
+
+        def lancer(_=None):
+            adresse = champ.get().strip()
+            if adresse and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", adresse):
+                return self.dire("Cette adresse e-mail n'est pas complète.", erreur=True)
+            if connecter.cget("state") == "normal":
+                self._connecter(adresse, connecter)
+
+        connecter.configure(command=lancer)
+        champ.bind("<Return>", lancer)
+        aide("Ton mot de passe se tape ensuite sur la page de Google, qui s'ouvre dans ton navigateur. OverDomo ne le voit "
+             "jamais, et ton compte actuel reste connecté tant que le nouveau n'est pas accepté.", pady=(4, 14))
+        self._texte(p, "Pour utiliser un autre compte", gras=True).pack(fill="x")
+        for texte, bouton, adresse in (
+                ("1. Invite-le dans ta maison Google Home, sinon il ne verra pas tes appareils.", None, None),
+                ("2. Autorise-le chez Google : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
+                 "https://console.cloud.google.com/auth/audience"),
+                ("3. Pour choisir un titre exact, il lui faut YouTube Music Premium.", "Voir ses abonnements",
+                 "https://www.youtube.com/paid_memberships")):
+            ligne = self._ligne(p, pady=3)
+            self._texte(ligne, texte, taille=12).pack(side="left")
+            if bouton:
+                self._bouton(ligne, bouton, lambda a=adresse: webbrowser.open(a), width=170).pack(side="right")
 
     def _choisir_decor(self):
         chemin = filedialog.askopenfilename(parent=self, title="Image du menu",
@@ -1448,15 +1562,16 @@ class Fenetre(ctk.CTk):
 
         self.tache(executer, None, lambda fait: self.dire("C'est fait.") if fait else None)
 
-    def _connecter(self):
+    def _connecter(self, adresse="", bouton=None):
         def reussi(_):
-            self.dire("Google est connecté.")
+            compte = self.assistant.compte()
+            self.dire(f"Google est connecté avec {compte}." if compte else "Google est connecté.")
             self._lus.clear()
             self._aller(self._onglet)
             self._verifier_appareils()
 
         self.dire("Autorise OverDomo dans la page Google qui s'ouvre.")
-        self.tache(self.assistant.connecter, self.b_google, reussi)
+        self.tache(lambda: self.assistant.connecter(adresse), bouton or self.b_google, reussi)
 
     def _fenetre_import(self):
         f = ctk.CTkToplevel(self, fg_color=self.t.fond)

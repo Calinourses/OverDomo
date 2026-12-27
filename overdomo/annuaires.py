@@ -5,6 +5,7 @@ Un choix est un dictionnaire : type (radio, google, podcast, artiste, titre ou l
 Annuaires publics, sans compte : Radio Browser, Apple Podcasts et Deezer.
 """
 
+import random
 import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +14,7 @@ from functools import lru_cache
 import requests
 
 from . import OverDomoError
-from .ecoute import PODCASTS, RADIOS, RADIOS_GOOGLE
+from .ecoute import PODCASTS, RADIOS, RADIOS_GOOGLE, sans_details
 
 CATEGORIES = ("Radio", "Podcast", "Musique")
 _CATEGORIES = {"radio": "Radio", "google": "Radio", "podcast": "Podcast"}  # le reste est de la musique
@@ -135,9 +136,7 @@ def chercher_annuaire(cat: str, texte: str) -> list[dict]:
         artistes = fils.submit(_deezer, "search/artist", q=texte, limit=10)
         titres = fils.submit(_deezer, "search/track", q=texte, limit=18)
         # L'annuaire ajoute des artistes sans rapport avec le nom écrit.
-        return uniques([*chercher(texte, _artistes(artistes.result())), *(
-            {**_choix("titre", t["title"], ident=t["id"]), "artiste": t["artist"]["name"], "artiste_id": t["artist"]["id"]}
-            for t in titres.result())])
+        return uniques([*chercher(texte, _artistes(artistes.result())), *_titres(titres.result())])
 
 
 def uniques(choix: list[dict]) -> list[dict]:
@@ -190,6 +189,11 @@ def _deezer(adresse: str, **parametres) -> list[dict]:
 
 def _artistes(donnees: list[dict]) -> list[dict]:
     return [_choix("artiste", a["name"], ident=a["id"]) for a in donnees if a.get("name")]
+
+
+def _titres(donnees: list[dict]) -> list[dict]:
+    return [{**_choix("titre", t["title"], ident=t["id"]), "artiste": t["artist"]["name"], "artiste_id": t["artist"]["id"]}
+            for t in donnees if t.get("title")]
 
 
 # --- Propositions ---
@@ -289,3 +293,42 @@ def _proposer_musique(favoris: list[dict]) -> list[dict]:
     files = {i: sorted(liste, key=lambda a: -communs[cle(a)]) for i, liste in files.items()}
     exclus = {("artiste", simplifier(nom), "") for nom in aimes.values()}
     return [{**a, "raison": f"Proche de {aimes[i]}"} for a, i in _repartir(files, dict.fromkeys(aimes, 1), exclus, cle)]
+
+
+# --- Playlist ---
+
+@lru_cache(64)
+def _titres_autour(ident: int, liste: str) -> list[dict]:
+    """liste : « top », les plus écoutés de l'artiste, ou « radio », ses titres mêlés à ceux d'artistes proches."""
+    return _titres(_deezer(f"artist/{ident}/{liste}", limit=25))
+
+
+def composer(favoris: list[dict]) -> list[dict]:
+    """Playlist d'après les favoris de musique : leurs titres, ceux de leurs artistes et des découvertes du même style."""
+    artistes = list({f.get("artiste_id", f["id"]) for f in favoris})
+    artistes = random.sample(artistes, min(8, len(artistes)))
+    if not artistes:
+        return []
+    poids = {(i, liste): part / len(artistes) for liste, part in (("top", 3), ("radio", 2)) for i in artistes}
+    with ThreadPoolExecutor(8) as fils:
+        files = {file: list(titres) for file, titres in zip(poids, fils.map(lambda file: _titres_autour(*file), poids))}
+    files["favoris"], poids["favoris"] = [f for f in favoris if f["type"] == "titre"], 3
+    for file in files.values():
+        random.shuffle(file)
+    retenus = [t for t, _ in _repartir(files, poids, set(),
+                                       lambda t: (simplifier(sans_details(t["nom"])), simplifier(t["artiste"])))]
+    random.shuffle(retenus)
+    return _alterner(retenus)
+
+
+def _alterner(titres: list[dict]) -> list[dict]:
+    """Jamais deux fois de suite le même artiste, tant que c'est possible."""
+    titres, playlist, dernier = list(titres), [], None
+    while titres:
+        frequent, n = Counter(t["artiste"] for t in titres).most_common(1)[0]
+        presse = 2 * n > len(titres) and frequent != dernier  # en attendant plus, il finirait à la suite de lui-même
+        suivant = next((t for t in titres if (t["artiste"] == frequent if presse else t["artiste"] != dernier)), titres[0])
+        titres.remove(suivant)
+        playlist.append(suivant)
+        dernier = suivant["artiste"]
+    return playlist

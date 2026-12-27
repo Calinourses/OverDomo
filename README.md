@@ -26,6 +26,10 @@ Utilise le compte Google de l'application Google Home. Les intitulés de la cons
 
 Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation échoue sans explication, passe la page Google en français ou en anglais.
 
+### Changer de compte
+
+**Réglages**, puis **Changer de compte** : écris l'adresse du compte, puis tape son mot de passe sur la page de Google. OverDomo ne voit jamais ce mot de passe. Le nouveau compte doit faire partie de la maison Google Home. Si l'application est restée en mode test, ajoute aussi son adresse dans **Audience**, **Utilisateurs tests**.
+
 ## Les onglets
 
 Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suivant** affiche les autres tuiles.
@@ -48,6 +52,12 @@ Dans **Son**, choisis **Radio**, **Podcast** ou **Musique**. Chaque catégorie a
 - **Découvrir** : **Pour toi** propose ce qui ressemble à tes favoris. Ce sont les radios francophones et les podcasts les plus écoutés dans les mêmes styles, et les artistes proches de ceux que tu aimes.
 
 Un clic lance la radio, le dernier épisode du podcast, l'artiste ou le titre. La flèche **›** d'un podcast montre ses 20 derniers épisodes. Pour la musique, choisis **Spotify** ou **YouTube Music** à droite du champ : OverDomo retient ton choix, et Google lance la musique sur l'enceinte.
+
+### Ma playlist
+
+Dans **Musique**, dès qu'un artiste ou un titre est en favori, **Ma playlist** enchaîne 24 titres : tes titres favoris, ceux de tes artistes favoris et des artistes proches. La flèche **›** montre les titres ; un clic démarre à partir de là, et **Composer une autre playlist** en propose d'autres. **Suivant** et **Précédent** changent de titre dans la playlist.
+
+Google ne lance qu'un titre à la fois : OverDomo demande chaque titre à la fin du précédent, et doit donc rester ouvert. Sans YouTube Music Premium, ou Spotify Premium, sur le compte connecté, Google joue une station du même style à la place du titre.
 
 **Toutes** n'a pas de musique, car Google ne la lance que sur une enceinte à la fois.
 
@@ -110,7 +120,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 - Les états sont lus au démarrage et avec **Actualiser**, pas en continu : Google limite le nombre de demandes par jour. Au-delà, il cesse de répondre un moment, et OverDomo le signale.
 - Google ne dit pas quelles lampes gèrent l'intensité ou la couleur : les réglages sont proposés pour toutes.
 - Alarmes, égaliseur, Bluetooth et Ne pas déranger des enceintes restent réservés à l'application Google Home.
-- Sans abonnement Premium, Spotify et YouTube Music jouent une station dans le style du titre ou de l'artiste demandé, pas forcément le titre exact. Le service doit être associé dans l'application Google Home.
+- Sans abonnement Premium, Spotify et YouTube Music jouent une station dans le style du titre ou de l'artiste demandé, pas forcément le titre exact. Pour YouTube Music, l'abonnement doit être actif sur le compte Google connecté à OverDomo. Spotify doit être associé dans l'application Google Home.
 - Une radio absente de la liste est lancée par Google, avec Radioplayer ou TuneIn (parfois après une publicité). Les podcasts sont lus directement depuis leur flux public : par cette API, Google n'a pas voulu les lancer avec Spotify.
 - Les routines ne se lancent pas par cette API.
 - Google remplace l'Assistant par Gemini. Aucune date d'arrêt n'a été trouvée pour cette API en décembre 2026, mais elle pourrait fermer.
@@ -119,7 +129,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 Ce que tu écris dans la recherche, les styles de tes favoris et tes artistes favoris sont envoyés à des annuaires publics, sans compte ni nom : Radio Browser pour les radios, Apple pour les podcasts, Deezer pour la musique.
 
-Réglages, favoris, liste des appareils et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La désinstallation ne les supprime pas. Ne partage ni `token.json` ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
+Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La désinstallation ne les supprime pas. Ne partage ni `token.json` ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
 
 ## Tests
 
