@@ -44,8 +44,11 @@ class Curseur(ctk.CTkSlider):
     def __init__(self, parent, envoyer, mini=0, **options):
         super().__init__(parent, from_=mini, to=100, width=150, command=self._bouge, **options)
         self._envoyer, self._attente, self._a_envoyer = envoyer, None, False
+        self.suivre = None  # appelé pendant le geste, sans rien envoyer
 
     def _bouge(self, _valeur):
+        if self.suivre:
+            self.suivre()
         if self._attente:
             self.after_cancel(self._attente)
         self._attente, self._a_envoyer = self.after(350, self._finir), True
@@ -77,6 +80,9 @@ class Fenetre(ctk.CTk):
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
+        self._demandes = {}  # (réglage, lampes) : numéro du dernier choix, les précédents sont abandonnés
+        self._choix = {}  # derniers réglages choisis pour une lampe ou une pièce
+        self._sans_anglais = set()  # lampes dont Google ne comprend pas le nom en anglais
         self._vue = None  # pièce (nom) ou appareil (dict) ouvert dans l'onglet
         self._feuillet, self._place, self._redessin = 0, (3, 5), None
         self._enceinte = None  # enceinte choisie dans l'onglet Son
@@ -656,6 +662,10 @@ class Fenetre(ctk.CTk):
             inter = dessin.Interrupteur(haut, self.t, tout)
             inter.pack(side="right", padx=(10, 12))
             self._texte(haut, "Toute la pièce" if piece else "Toutes les lampes").pack(side="right")
+            if piece:
+                ensemble = {"nom": piece, "piece": piece, "type": ap.LUMIERE, "lampes": objets}
+                self._bouton(haut, "Couleurs de la pièce", lambda: self._ouvrir(ensemble), width=160
+                             ).pack(side="right", padx=(0, 20))
             self._tout = inter, objets
             self._montrer_tout()
 
@@ -707,24 +717,30 @@ class Fenetre(ctk.CTk):
     def _page_appareil(self, a):
         """Réglages d'un appareil, en grand."""
         t, dit = self.t, ap.nom_parle(a, self._pieces)
-        onglet = self._onglet
+        onglet, groupe = self._onglet, a.get("lampes")
         # Retour à la pièce si l'on en vient, sinon à l'onglet.
         freres = [x for x in self._appareils if x["type"] in ap.ONGLETS[onglet]]
         voisins = [x for x in freres if x["piece"] == a["piece"]]
-        retour = a["piece"] if len(freres) > self._place[0] * self._place[1] and len(voisins) > 1 else None
+        retour = a["piece"] if groupe or len(freres) > self._place[0] * self._place[1] and len(voisins) > 1 else None
         self._bouton(self.page, "‹  Retour", lambda: self._ouvrir(retour), width=100).pack(anchor="w", pady=(0, 12))
         cadre, p = self._panneau(self.page)
         cadre.pack(fill="x")
         haut = self._ligne(p, pady=(0, 18))
         dessin.Medaillon(haut, t, ICONES.get(a["type"], dessin.ROUAGE), 76).pack(side="left", padx=(0, 18))
-        inter = self.i_appareil = dessin.Interrupteur(haut, t, lambda: self._basculer(a, inter), 36)
+        inter = self.i_appareil = dessin.Interrupteur(haut, t, lambda: self._piece(
+            groupe, "off" if inter.allume else "on", inter) if groupe else self._basculer(a, inter), 36)
         inter.pack(side="right", padx=(12, 4))
         textes = ctk.CTkFrame(haut, fg_color="transparent")
         textes.pack(side="left", fill="x", expand=True)
         self._texte(textes, a["nom"], gras=True, taille=20).pack(fill="x")
         self.l_appareil = self._texte(textes, couleur=t.pale)
         self.l_appareil.pack(fill="x")
-        self._montrer_etat(a)
+        if groupe:
+            self._ecrire(self.l_appareil, f"{len(groupe)} lampes")
+            self._tout = inter, groupe
+            self._montrer_tout()
+        else:
+            self._montrer_etat(a)
 
         def envoyer(action, valeur=None, bouton=None, allume=True):
             self._google(ap.phrase(dit, action, valeur), bouton, [a], allume)
@@ -737,16 +753,7 @@ class Fenetre(ctk.CTk):
             return ligne
 
         if a["type"] == ap.LUMIERE:
-            curseur = self._curseur(reglage("Intensité"), lambda v: envoyer("luminosite", v), 1)
-            curseur.set(50)
-            curseur.pack(side="left", fill="x", expand=True)
-            ligne = reglage("Couleur")
-            for couleur, code in ap.COULEURS.items():
-                b = ctk.CTkButton(ligne, text="", width=38, height=38, corner_radius=19, fg_color=code, hover_color=code,
-                                  border_width=1, border_color=t.bordure)
-                b.configure(command=lambda c=couleur, b=b: envoyer("couleur", c.lower(), b))
-                b.bind("<Enter>", lambda _, c=couleur: self.dire(c), add="+")
-                b.pack(side="left", padx=(0, 10))
+            self._reglages_lampes(p, a["nom"], groupe or [a])
         elif a["type"] == ap.CLIM:
             choix = {"valeur": self._etats.get(self._cle(a), {}).get("consigne") or 21.0, "attente": None}
             ligne = reglage("Température")
@@ -777,6 +784,127 @@ class Fenetre(ctk.CTk):
                     b = self._bouton(ligne, texte, width=110)
                     b.configure(command=lambda x=action, b=b: envoyer(x, None, b, None))
                     b.pack(side="left", padx=(0, 8))
+
+    # --- Couleurs ---
+
+    def _reglages_lampes(self, parent, nom, lampes):
+        """Roue des couleurs et barres, pour une lampe ou toute une pièce."""
+        t = self.t
+        cle = nom, len(lampes)
+        choix = self._choix.setdefault(cle, {"teinte": 0.08, "force": 0.0, "luminosite": 50, "blanc": 15, "texte": ""})
+        ligne = self._ligne(parent)
+
+        def montrer(couleur, texte):
+            choix["texte"] = texte
+            pastille.configure(fg_color=couleur)
+            self._ecrire(l_couleur, texte)
+
+        def nommer():
+            anglais = ap.teinte_anglaise(roue.teinte, roue.force)
+            return ap.TEINTES[anglais]
+
+        def suivre():
+            choix.update(teinte=roue.teinte, force=roue.force)
+            c_force.set(round(roue.force * 100))
+            if roue.force < 0.12:
+                montrer(dessin.hexa(roue.teinte, roue.force), "Blanc")
+            else:
+                francais, code = nommer()
+                montrer(code, francais[0].upper() + francais[1:])
+
+        def envoyer_couleur(_=None):
+            if choix["force"] < 0.12:
+                return self._regler_lampes(cle, lampes, "blanc", 4000)
+            self._regler_lampes(cle, lampes, "couleur", (choix["teinte"], choix["force"]))
+
+        def suivre_force():
+            roue.placer(roue.teinte, c_force.get() / 100)
+            suivre()
+
+        def kelvins(v):
+            mini, maxi = ap.KELVINS
+            return round((mini + (maxi - mini) * v / 100) / 100) * 100
+
+        def suivre_blanc():
+            choix["blanc"] = c_blanc.get()
+            montrer(t.melange(t.titre, 0.2), f"Blanc {kelvins(c_blanc.get())} K")
+
+        def envoyer_luminosite(v):
+            choix["luminosite"] = v
+            self._regler_lampes(cle, lampes, "luminosite", v)
+
+        roue = self.roue = dessin.Roue(ligne, suivre, envoyer_couleur)
+        roue.pack(side="left", padx=(4, 32), pady=(0, 4))
+        droite = ctk.CTkFrame(ligne, fg_color="transparent")
+        droite.pack(side="left", fill="both", expand=True)
+        haut = self._ligne(droite, pady=(0, 10))
+        pastille = ctk.CTkFrame(haut, width=34, height=34, corner_radius=17, border_width=1, border_color=t.pale,
+                                fg_color=dessin.hexa(choix["teinte"], choix["force"]))
+        pastille.pack(side="left", padx=(0, 12))
+        l_couleur = self.l_couleur = self._texte(haut, choix["texte"] or "Choisis une couleur", gras=True, taille=16)
+        l_couleur.pack(side="left")
+
+        def barre(titre, valeur, envoyer, mini=0):
+            self._texte(droite, titre, t.pale).pack(fill="x", pady=(8, 2))
+            curseur = self._curseur(droite, envoyer, mini)
+            curseur.set(valeur)
+            curseur.pack(fill="x")
+            return curseur
+
+        c_force = self.c_force = barre("Intensité de la couleur", choix["force"] * 100, envoyer_couleur)
+        c_force.suivre = suivre_force
+        self.c_luminosite = barre("Luminosité", choix["luminosite"], envoyer_luminosite, 1)
+        c_blanc = self.c_blanc = barre("Blanc : de chaud à froid", choix["blanc"],
+                                       lambda v: self._regler_lampes(cle, lampes, "blanc", kelvins(v)))
+        c_blanc.suivre = suivre_blanc
+        roue.placer(choix["teinte"], choix["force"])
+        if choix["texte"].startswith("Blanc"):
+            pastille.configure(fg_color=t.melange(t.titre, 0.2))
+        elif choix["force"] >= 0.12:
+            pastille.configure(fg_color=nommer()[1])
+        if len(lampes) > 1:
+            self._texte(droite, "S'applique aux lampes allumées de la pièce, ou à toutes si elles sont éteintes.", t.pale,
+                        taille=12).pack(fill="x", pady=(10, 0))
+
+    def _regler_lampes(self, cle, lampes, reglage, valeur):
+        """Une demande par lampe ; un nouveau choix remplace celui qui est en cours."""
+        joignables = [a for a in lampes if self._resume(a)[1] != "Hors connexion"] or lampes
+        cibles = [a for a in joignables if self._resume(a)[0]] or joignables
+        suivi = "luminosite" if reglage == "luminosite" else "couleur", cle
+        numero = self._demandes[suivi] = self._demandes.get(suivi, 0) + 1
+        self.dire("Envoi…")
+
+        def executer():
+            echecs = []
+            for a in cibles:
+                if self._ferme.is_set() or self._demandes[suivi] != numero:
+                    return False
+                if self._regler_lampe(a, reglage, valeur):
+                    self._resultats.put((None, self._recevoir_etats, {
+                        self._cle(a): {"allume": True, "joignable": True}}, None))
+                else:
+                    echecs.append(a["nom"])
+            if echecs:
+                raise OverDomoError("Google n'a pas pu régler : " + ", ".join(echecs))
+            return True
+
+        self.tache(executer, None, lambda fait: self.dire("C'est fait.") if fait else None)
+
+    def _regler_lampe(self, a, reglage, valeur):
+        """Règle une lampe ; vrai si Google confirme."""
+        dit = ap.nom_parle(a, self._pieces)
+        if reglage != "couleur":
+            reponse = self.assistant.dire(ap.phrase(dit, reglage, valeur))
+            return bool(reponse) and not ap.refus(reponse)
+        if self._cle(a) not in self._sans_anglais:
+            nom = ap.teinte_anglaise(*valeur)
+            reponse = self.assistant.dire(ap.phrase_anglaise(a, self._pieces, nom), "en-US")
+            if f"to {nom}" in reponse.lower():  # Google répète la couleur comprise
+                return True
+            if not reponse:
+                self._sans_anglais.add(self._cle(a))
+        nom = ap.plus_proche(*valeur, ap.TEINTES_FR)
+        return nom in self.assistant.dire(ap.phrase(dit, "couleur", nom)).lower()
 
     # --- Réglages du programme ---
 

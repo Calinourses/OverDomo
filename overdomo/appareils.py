@@ -1,5 +1,7 @@
 """Appareils de la maison : import, phrases pour l'Assistant, lecture des états."""
 
+import colorsys
+import math
 import re
 from html.parser import HTMLParser
 
@@ -11,10 +13,27 @@ ONGLETS = {"Son": (ENCEINTE,), "Lumière": (LUMIERE,), "Autres": (CLIM, TELE, PR
 # Icônes de home.google.com
 _ICONES = {"lightbulb": LUMIERE, "outlet": PRISE, "ac_unit": CLIM, "thermostat": CLIM, "tv": TELE,
            "speaker": ENCEINTE, "speaker_group": ENCEINTE, "nest_display": ENCEINTE}
-COULEURS = {
-    "Blanc chaud": "#ffd9a0", "Blanc froid": "#eaf4ff", "Rouge": "#e53935", "Orange": "#fb8c00",
-    "Jaune": "#fdd835", "Vert": "#43a047", "Turquoise": "#26c6da", "Bleu": "#1e62e0",
-    "Violet": "#8e44ec", "Rose": "#f06fa8"}
+# Google n'accepte ni code ni teinte chiffrée, seulement des noms ; il en connaît bien plus en anglais.
+# Chacun de ceux-ci a été accepté lors d'un essai sur une vraie lampe.
+TEINTES = {
+    "red": ("rouge", "#ff0000"), "crimson": ("cramoisi", "#dc143c"), "tomato": ("tomate", "#ff6347"),
+    "salmon": ("saumon", "#fa8072"), "orange red": ("rouge orangé", "#ff4500"), "coral": ("corail", "#ff7f50"),
+    "peach puff": ("pêche", "#ffdab9"), "dark orange": ("orange foncé", "#ff8c00"), "orange": ("orange", "#ffa500"),
+    "gold": ("or", "#ffd700"), "khaki": ("kaki clair", "#f0e68c"), "yellow": ("jaune", "#ffff00"),
+    "green yellow": ("jaune-vert", "#adff2f"), "chartreuse": ("chartreuse", "#7fff00"), "lime": ("vert vif", "#00ff00"),
+    "spring green": ("vert printemps", "#00ff7f"), "aquamarine": ("aigue-marine", "#7fffd4"),
+    "turquoise": ("turquoise", "#40e0d0"), "cyan": ("cyan", "#00ffff"), "deep sky blue": ("bleu azur", "#00bfff"),
+    "sky blue": ("bleu ciel", "#87ceeb"), "dodger blue": ("bleu vif", "#1e90ff"),
+    "cornflower blue": ("bleuet", "#6495ed"), "royal blue": ("bleu roi", "#4169e1"), "blue": ("bleu", "#0000ff"),
+    "lavender": ("lavande", "#e6e6fa"), "medium purple": ("mauve", "#9370db"), "blue violet": ("bleu-violet", "#8a2be2"),
+    "dark violet": ("violet foncé", "#9400d3"), "magenta": ("magenta", "#ff00ff"), "violet": ("violet clair", "#ee82ee"),
+    "plum": ("prune", "#dda0dd"), "orchid": ("orchidée", "#da70d6"), "deep pink": ("rose vif", "#ff1493"),
+    "hot pink": ("rose soutenu", "#ff69b4"), "pink": ("rose pâle", "#ffc0cb")}
+# Pour les lampes dont Google ne comprend pas le nom dans une phrase anglaise.
+TEINTES_FR = {
+    "rouge": "#ff0000", "orange": "#ffa500", "jaune": "#ffff00", "vert": "#00ff00", "turquoise": "#40e0d0",
+    "bleu": "#0000ff", "violet": "#8a2be2", "rose": "#ff69b4"}
+KELVINS = 2000, 6500  # du blanc chaud au blanc froid
 MODES = {"Chauffage": "chauffage", "Froid": "refroidissement", "Auto": "automatique", "Ventilation": "ventilation"}
 
 
@@ -97,6 +116,7 @@ def phrase(nom: str, action: str, valeur=None) -> str:
         "on": "allume {n}", "off": "éteins {n}",
         "luminosite": "règle la luminosité de {n} à {v} %",
         "couleur": "change la couleur de {n} en {v}",
+        "blanc": "mets {n} à {v} kelvins",
         "temperature": "règle {n} sur {v} degrés",
         "mode": "mets {n} en mode {v}",
         "volume+": "monte le volume de {n}", "volume-": "baisse le volume de {n}",
@@ -107,6 +127,33 @@ def phrase(nom: str, action: str, valeur=None) -> str:
     if action == "temperature":
         valeur = degres(valeur)
     return modeles[action].format(n=nom, v=valeur)
+
+
+def _sur_la_roue(teinte: float, force: float) -> tuple[float, float]:
+    angle = math.radians(teinte * 360)
+    return force * math.cos(angle), force * math.sin(angle)
+
+
+def plus_proche(teinte: float, force: float, codes: dict[str, str]) -> str:
+    """Nom de la couleur la plus proche sur la roue (teinte et force de 0 à 1)."""
+    ici = _sur_la_roue(teinte, force)
+
+    def ecart(nom):
+        rvb = (int(codes[nom][i:i + 2], 16) / 255 for i in (1, 3, 5))
+        return math.dist(ici, _sur_la_roue(*colorsys.rgb_to_hsv(*rvb)[:2]))
+
+    return min(codes, key=ecart)
+
+
+def teinte_anglaise(teinte: float, force: float) -> str:
+    return plus_proche(teinte, force, {nom: code for nom, (_, code) in TEINTES.items()})
+
+
+def phrase_anglaise(appareil: dict, pieces: set[str], couleur: str) -> str:
+    nom = appareil["nom"]
+    if nom_parle(appareil, pieces) != nom:
+        nom = f"the {nom} light"
+    return f"set {nom} to {couleur}"
 
 
 def refus(reponse: str) -> bool:

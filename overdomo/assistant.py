@@ -94,7 +94,7 @@ class Assistant:
         except GoogleAuthError as e:
             raise OverDomoError("Google est injoignable. Vérifie la connexion Internet.") from e
 
-    def dire(self, texte: str) -> str:
+    def dire(self, texte: str, langue: str | None = None) -> str:
         """Envoie une commande ; renvoie la réponse, vide si Google n'en donne pas."""
         texte = texte.strip()
         if not texte:
@@ -103,7 +103,7 @@ class Assistant:
             identifiants = self._identifiants()
             try:
                 with TextAssistant(
-                    identifiants, language_code=self.langue, display=True, deadline_sec=30
+                    identifiants, language_code=langue or self.langue, display=True, deadline_sec=30
                 ) as assistant:
                     reponse, html, _ = assistant.assist(texte)
             except grpc.RpcError as e:

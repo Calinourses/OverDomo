@@ -1,5 +1,7 @@
 """Éléments dessinés de la fenêtre : menu latéral, en-tête, cartes, voyants et boutons biseautés."""
 
+import math
+import colorsys
 import tkinter
 from functools import lru_cache
 from tkinter import font as polices
@@ -395,6 +397,79 @@ class Interrupteur(tkinter.Canvas):
     def invoke(self):
         if not self._occupe:
             self._command()
+
+
+@lru_cache(4)
+def image_roue(cote, fond):
+    """Anneau des teintes autour d'un disque qui va du blanc (centre) à la couleur pure (bord)."""
+    r = cote / 2
+    image = Image.new("RGB", (cote, cote))
+    pixels = image.load()
+    for y in range(cote):
+        for x in range(cote):
+            dx, dy = x + 0.5 - r, r - y - 0.5
+            force = 1 if (d := math.hypot(dx, dy)) > r * Roue.LIMITE else min(1, d / (r * Roue.DISQUE))
+            c = colorsys.hsv_to_rgb(math.atan2(dy, dx) / math.tau % 1, force, 1)
+            pixels[x, y] = tuple(round(255 * v) for v in c)
+    masque = Image.new("L", (cote * F, cote * F))
+    d = ImageDraw.Draw(masque)
+    for rayon, plein in ((1, 255), (Roue.ANNEAU, 0), (Roue.DISQUE, 255)):
+        a = r * (1 - rayon) * F
+        d.ellipse((a, a, cote * F - a, cote * F - a), fill=plein)
+    sortie = Image.new("RGB", (cote, cote), rvb(fond))
+    sortie.paste(image, mask=masque.resize((cote, cote), Image.Resampling.LANCZOS))
+    return sortie
+
+
+class Roue(tkinter.Canvas):
+    """Choix d'une couleur : l'anneau règle la teinte, le disque la teinte et la force."""
+
+    ANNEAU, LIMITE, DISQUE = 0.82, 0.79, 0.76  # parts du rayon
+
+    def __init__(self, parent, suivre, choisir, cote=250):
+        self._s = echelle(parent)
+        self._cote = round(cote * self._s)
+        self._suivre, self._choisir, self._anneau = suivre, choisir, False
+        super().__init__(parent, highlightthickness=0, bd=0, bg=couleur_de(parent), cursor="hand2",
+                         width=self._cote, height=self._cote)
+        self._image = ImageTk.PhotoImage(image_roue(self._cote, super().cget("bg")), master=self)
+        self.create_image(0, 0, image=self._image, anchor="nw")
+        self.teinte, self.force = 0.08, 0.0
+        self.bind("<Button-1>", self._appui)
+        self.bind("<B1-Motion>", self._glisse)
+        self.bind("<ButtonRelease-1>", lambda _: self._choisir())
+        self.placer(self.teinte, self.force)
+
+    def _polaire(self, e):
+        r = self._cote / 2
+        dx, dy = e.x - r, r - e.y
+        return math.atan2(dy, dx) / math.tau % 1, math.hypot(dx, dy) / r
+
+    def _appui(self, e):
+        self._anneau = self._polaire(e)[1] > self.LIMITE
+        self._glisse(e)
+
+    def _glisse(self, e):
+        teinte, distance = self._polaire(e)
+        if self._anneau:  # une couleur presque blanche ne montrerait pas la teinte choisie
+            force = self.force if self.force > 0.12 else 1
+        else:
+            force = min(1, distance / self.DISQUE)
+        self.placer(teinte, force)
+        self._suivre()
+
+    def placer(self, teinte, force):
+        self.teinte, self.force = teinte, force
+        self.delete("repere")
+        r, angle = self._cote / 2, teinte * math.tau
+        for part, rayon, couleur in (((1 + self.ANNEAU) / 2, 9, hexa(teinte, 1)), (force * self.DISQUE * 0.95, 8, hexa(teinte, force))):
+            x, y, c = r + r * part * math.cos(angle), r - r * part * math.sin(angle), rayon * self._s
+            self.create_oval(x - c - 1, y - c - 1, x + c + 1, y + c + 1, outline="#202020", width=1, tags="repere")
+            self.create_oval(x - c, y - c, x + c, y + c, outline="#ffffff", width=2 * self._s, fill=couleur, tags="repere")
+
+
+def hexa(teinte, force):
+    return "#%02x%02x%02x" % tuple(round(255 * v) for v in colorsys.hsv_to_rgb(teinte, force, 1))
 
 
 class Tuile(_Toile):

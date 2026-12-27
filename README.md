@@ -31,7 +31,7 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suivant** affiche les autres tuiles.
 
 - **Son** : choisis une enceinte en haut, puis règle le volume, la lecture, l'arrêt automatique, et lance une radio, un podcast ou une musique. **Toutes** lance la même radio partout ou arrête tout.
-- **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce, et celui du haut toutes les lampes : il éteint tout si au moins une est allumée ; la flèche **›** montre ses lampes, et la flèche d'une lampe ouvre son intensité et ses couleurs. Une lampe qui ne gère pas la couleur ignore ce réglage.
+- **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce, et celui du haut toutes les lampes : il éteint tout si au moins une est allumée ; la flèche **›** montre ses lampes, et la flèche d'une lampe ouvre sa roue des couleurs, sa luminosité et son blanc. **Couleurs de la pièce** règle toutes les lampes allumées à la fois. Google n'accepte que des noms de couleurs : OverDomo envoie la teinte la plus proche parmi 36, ou parmi 8 si Google ne comprend pas le nom de la lampe en anglais.
 - **Autres** : climatiseurs, télévisions et prises. La flèche **›** ouvre les réglages d'un climatiseur ou d'une télévision.
 - **Réglages** : thème, image du menu, liste des appareils et mises à jour.
 

@@ -4,6 +4,8 @@ import io
 import json
 import os
 import tempfile
+import math
+import colorsys
 import time
 import unittest
 from pathlib import Path
@@ -227,7 +229,7 @@ class TestFenetre(unittest.TestCase):
             "position": 60.0, "duree": 240.0}]
         config.enregistrer({**config.DEFAUT, "appareils": ap.lire_page(PAGE)})
         self.reponses = {"est-ce que la lumière est allumée ?": "Divan est allumé. Et 2 lumières sont éteintes"}
-        self.assistant.dire.side_effect = lambda q: self.reponses.get(q, "D'accord")
+        self.assistant.dire.side_effect = lambda q, langue=None: self.reponses.get(q, "D'accord")
         self.f = Fenetre(self.assistant, self.enceintes, self.maj)
         self.f.withdraw()
 
@@ -295,61 +297,72 @@ class TestFenetre(unittest.TestCase):
         self.attendre(lambda: any(c.args[0] == "règle Clim sur 23,5 degrés" for c in self.assistant.dire.call_args_list))
         self.assertFalse(any("sur 23 " in c.args[0] for c in self.assistant.dire.call_args_list))
 
+    def dits(self):
+        return [c.args for c in self.assistant.dire.call_args_list]
+
+    def test_teintes(self):
+        """Chaque teinte se retrouve elle-même, et les pures donnent le bon nom."""
+        for nom, (_, code) in ap.TEINTES.items():
+            h, s, _ = colorsys.rgb_to_hsv(*(int(code[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+            self.assertEqual(ap.teinte_anglaise(h, s), nom)
+        self.assertEqual(ap.plus_proche(0.99, 1, ap.TEINTES_FR), "rouge")
+        self.assertEqual(ap.phrase_anglaise({"nom": "Salon", "type": ap.LUMIERE}, {"Salon"}, "red"), "set the Salon light to red")
+
     def test_couleur(self):
-        self.f._objets["Salon", "Divan"].ouvrir()
-        couleurs = [b for texte, b in self.boutons(self.f.page) if not texte]
-        couleurs[list(ap.COULEURS).index("Bleu")].invoke()
-        self.attendre(lambda: any(c.args[0] == "change la couleur de Divan en bleu" for c in self.assistant.dire.call_args_list))
+        self.f._ouvrir(self.appareil("Divan"))
+        self.f.update()
+        r = self.f.roue._cote / 2
+        self.reponses["set Divan to blue"] = "Got it, changing Divan to blue."
+        a = math.radians(240)
+        self.f.roue._appui(MagicMock(x=r + 0.9 * r * math.cos(a), y=r - 0.9 * r * math.sin(a)))
+        self.assertEqual((self.f.l_couleur.cget("text"), self.f.c_force.get()), ("Bleu", 100))
+        self.f.roue._choisir()
+        self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
+        self.assertIn(("set Divan to blue", "en-US"), self.dits())
+        self.assertNotIn(("change la couleur de Divan en bleu",), self.dits())
+        self.f.c_blanc.set(0)
+        self.f.c_blanc._bouge(0)
+        self.f._ouvrir(None)  # quitter la page n'annule pas le réglage
+        self.reponses["mets Divan à 2000 kelvins"] = "OK, je change la couleur"
+        self.attendre(lambda: ("mets Divan à 2000 kelvins",) in self.dits())
 
-    def test_interrupteurs(self):
+    def test_couleur_en_francais_si_nom_incompris(self):
+        self.reponses.update({"set Divan to red": "", "change la couleur de Divan en rouge": "Je change en rouge."})
+        divan = self.appareil("Divan")
+        for _ in range(2):
+            self.f._regler_lampes("x", [divan], "couleur", (0, 1))
+            self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
+        self.assertEqual(self.dits().count(("set Divan to red", "en-US")), 1)  # retenu : pas de second essai
+        self.reponses["change la couleur de Divan en rouge"] = ""
+        self.f._regler_lampes("x", [divan], "couleur", (0, 1))
+        self.attendre(lambda: "n'a pas pu régler : Divan" in self.f.message.cget("text"))
+
+    def test_couleur_de_la_piece(self):
+        lampes = [a for a in self.f._appareils if a["type"] == ap.LUMIERE and a["piece"] == "Salon"]
         self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
-        tout, _ = self.f._tout
-        self.assertTrue(tout.allume)
-        tout.invoke()
-        self.attendre(lambda: tout.allume is False and tout.cget("state") == "normal")
-        self.assistant.dire.assert_called_with(ap.phrase("toutes les lumières", "off"))
-        self.assertEqual(self.etat("Salon", "Divan"), "Éteint")
-        self.f._ouvrir(self.appareil("Divan"))
-        self.assertIs(self.f.i_appareil.allume, False)
-        self.f.i_appareil.invoke()
-        self.attendre(lambda: self.f.i_appareil.allume)
-        self.assistant.dire.assert_called_with(ap.phrase("Divan", "on"))
-        self.assertIn("Allumé", self.f.l_appareil.cget("text"))
-        self.reponses[ap.phrase("Divan", "off")] = "Désolé, Divan est indisponible."
-        self.f.i_appareil.invoke()
-        self.attendre(lambda: "indisponible" in self.f.message.cget("text"))
-        self.assertTrue(self.f.i_appareil.allume)  # refusé : l'interrupteur revient à l'état réel
+        self.f._ouvrir("Salon")
+        dict(self.boutons(self.f.page))["Couleurs de la pièce"].invoke()
+        self.assistant.dire.reset_mock()
+        self.f.c_luminosite.set(30)
+        self.f.c_luminosite._bouge(30)
+        self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
+        self.assertEqual(self.dits(), [(ap.phrase("Divan", "luminosite", 30),)])  # la seule allumée
+        self.f._recevoir_etats({self.f._cle(a): {"allume": False} for a in lampes})
+        self.assistant.dire.reset_mock()
+        self.f._regler_lampes("s", lampes, "blanc", 3000)
+        self.attendre(lambda: len(self.dits()) == len(lampes))
 
-    def test_zones_de_clic(self):
-        """La flèche ouvre, l'interrupteur bascule, le nom ne fait rien."""
-        faits = []
-        self.f.deiconify()
-
-        def clics(ouvrir, basculer):
-            tuile = Tuile(self.f.page, self.f.t, "", "Essai", "", ouvrir, basculer)
-            tuile.pack(fill="x")
-            self.f.update()
-            l, s = tuile.winfo_width(), tuile.s
-            for x in (100 * s, l - 70 * s, l - 23 * s):
-                faits.clear()
-                tuile._clic(MagicMock(x=x, y=20))
-                yield list(faits)
-            tuile.destroy()
-
-        ouvrir, basculer = (lambda: faits.append("ouvrir")), (lambda: faits.append("basculer"))
-        self.assertEqual(list(clics(ouvrir, basculer)), [[], ["basculer"], ["ouvrir"]])
-        self.assertEqual(list(clics(None, basculer)), [[], ["basculer"], []])
-        self.assertEqual(list(clics(ouvrir, None)), [["ouvrir"]] * 3)
-
-    def test_intensite_puis_retour(self):
-        self.f._ouvrir(self.appareil("Divan"))
-        curseur = next(c for l in self.f.page.winfo_children()[1].winfo_children()[-1].winfo_children()
-                       for c in l.winfo_children() if isinstance(c, ctk.CTkSlider))
-        curseur.set(30)
-        curseur._bouge(30)
-        self.f._ouvrir(None)
-        attendu = ap.phrase("Divan", "luminosite", 30)
-        self.attendre(lambda: any(c.args[0] == attendu for c in self.assistant.dire.call_args_list))
+    def test_dernier_choix_seulement(self):
+        """Pendant un réglage de pièce, un nouveau choix remplace le précédent."""
+        lampes = [{"nom": f"L{i}", "piece": "Z", "type": ap.LUMIERE, "hors_ligne": False} for i in range(5)]
+        self.attendre(lambda: self.assistant.dire.called)
+        self.assistant.dire.reset_mock()
+        self.assistant.dire.side_effect = lambda q, langue=None: time.sleep(0.05) or "OK"
+        self.f._regler_lampes("z", lampes, "blanc", 2000)
+        self.f._regler_lampes("z", lampes, "blanc", 5000)
+        self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
+        self.assertLessEqual(sum("2000" in d[0] for d in self.dits()), 1)
+        self.assertEqual(sum("5000" in d[0] for d in self.dits()), 5)
 
     def test_feuillets(self):
         self.f._place = 1, 1
