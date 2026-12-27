@@ -200,6 +200,14 @@ class TestPodcasts(unittest.TestCase):
             {"nom": "C", "jour": "26/12", "url": "https://x.test/c.m4a", "type": "audio/mp4"}])
         self.assertEqual(len(self.lire(flux(*[(str(i), "https://x.test/a.mp3", "audio/mpeg") for i in range(60)]))), ecoute.EPISODES)
 
+    def test_annuaire(self):
+        with patch("overdomo.ecoute.requests.get") as get:
+            get.return_value.json.return_value = {"results": [{"collectionName": "Sans flux"}, {"collectionName": "B", "feedUrl": "https://x.test/b"}]}
+            self.assertEqual(ecoute.chercher_podcast("b"), ("B", "https://x.test/b"))
+            get.return_value.json.return_value = {"results": []}
+            with self.assertRaisesRegex(OverDomoError, "Aucun podcast"):
+                ecoute.chercher_podcast("zzz")
+
     def test_flux_casse(self):
         with self.assertRaisesRegex(OverDomoError, "répond pas"):
             self.lire(b"<html><p>panne</html>")
@@ -360,8 +368,8 @@ class TestFenetre(unittest.TestCase):
         cuisine["podcast"].set("LEGEND")
         with patch("overdomo.ecoute.episodes", return_value=double):
             self.f._choisir_podcast(cuisine, "LEGEND")
-            self.attendre(lambda: cuisine["ecouter"].cget("state") == "normal")
-        self.assertEqual((len(cuisine["episodes"]), salon["episodes"], salon["ecouter"].cget("state")), (2, {}, "disabled"))
+            self.attendre(lambda: cuisine["ecouter"].cget("text") == "Lancer")
+        self.assertEqual((len(cuisine["episodes"]), salon["episodes"], salon["ecouter"].cget("text")), (2, {}, "Chercher"))
         cuisine["episode"].set(list(cuisine["episodes"])[1])
         cuisine["ecouter"].invoke()
         self.attendre(lambda: self.enceintes.commander.called)
@@ -369,6 +377,35 @@ class TestFenetre(unittest.TestCase):
         with patch("overdomo.ecoute.episodes", side_effect=OverDomoError("Ce podcast ne répond pas")):
             self.f._choisir_podcast(cuisine, "LEGEND")
             self.attendre(lambda: cuisine["episode"].get() == "Indisponible")
+        self.assertEqual((cuisine["ecouter"].cget("text"), cuisine["ecouter"].cget("state")), ("Chercher", "normal"))
+
+    def test_podcast_ecrit(self):
+        l, _ = self.deux_enceintes()
+        episode = {"nom": "T", "jour": "", "url": "https://x.test/1.mp3", "type": "audio/mpeg"}
+        l["podcast"].set("mon emission")
+        with patch("overdomo.ecoute.chercher_podcast", return_value=("Mon Émission", "https://x.test/flux")) as chercher, \
+                patch("overdomo.ecoute.episodes", return_value=[episode]) as lire:
+            l["ecouter"].invoke()
+            self.attendre(lambda: l["ecouter"].cget("text") == "Lancer")
+        chercher.assert_called_once_with("mon emission")
+        lire.assert_called_once_with("https://x.test/flux")
+        self.assertEqual(l["podcast"].get(), "Mon Émission")
+        self.enceintes.commander.assert_not_called()
+        l["ecouter"].invoke()
+        self.attendre(lambda: self.enceintes.commander.called)
+        self.enceintes.commander.assert_called_with("u1", "ecouter", episode)
+
+    def test_radio_ecrite(self):
+        _, cuisine = self.deux_enceintes()
+        self.attendre(lambda: self.assistant.dire.called)
+        for ecrit, dit in (("  Sud  Radio ", "joue la radio Sud Radio sur Cuisine"), ("Radio Contact", "joue la Radio Contact sur Cuisine")):
+            self.reponses[dit] = f"Je lance {ecrit}"
+            cuisine["radio"].set(ecrit)
+            self.attendre(lambda: cuisine["lancer"].cget("state") == "normal")
+            cuisine["lancer"].invoke()
+            self.attendre(lambda: ecrit in self.f.message.cget("text"))
+            self.assistant.dire.assert_called_with(dit)
+        self.enceintes.commander.assert_not_called()
 
     def test_theme_change_pendant_le_chargement(self):
         _, cuisine = self.deux_enceintes()

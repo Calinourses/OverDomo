@@ -28,7 +28,7 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 
 ## Les onglets
 
-- **Son** : volume, coupure du son, pause, piste, position, 26 radios et arrêt automatique de chaque enceinte ; 20 podcasts ; titre ou artiste joué par Spotify ou YouTube Music. L'arrêt automatique fonctionne tant qu'OverDomo est ouvert.
+- **Son** : volume, coupure du son, pause, piste, position, 34 radios et arrêt automatique de chaque enceinte ; 20 podcasts, ou n'importe quel autre nom écrit à la place ; titre ou artiste joué par Spotify ou YouTube Music. L'arrêt automatique fonctionne tant qu'OverDomo est ouvert.
 - **Lumière** : lampes rangées par pièce, avec intensité et couleur dans **Réglages**. Une lampe qui ne gère pas la couleur ignore ce réglage.
 - **Autres** : climatiseurs (température, mode), télévisions et prises.
 
@@ -73,6 +73,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 - Google ne dit pas quelles lampes gèrent l'intensité ou la couleur : les réglages sont proposés pour toutes.
 - Alarmes, égaliseur, Bluetooth et Ne pas déranger des enceintes restent réservés à l'application Google Home.
 - Sans abonnement Premium, Spotify et YouTube Music jouent une station dans le style du titre ou de l'artiste demandé, pas forcément le titre exact. Le service doit être associé dans l'application Google Home.
+- Une radio absente de la liste est lancée par Google, avec Radioplayer ou TuneIn (parfois après une publicité). Les podcasts sont lus directement depuis leur flux public : par cette API, Google n'a pas voulu les lancer avec Spotify.
 - Les routines ne se lancent pas par cette API.
 - Google remplace l'Assistant par Gemini. Aucune date d'arrêt n'a été trouvée pour cette API en décembre 2026, mais elle pourrait fermer.
 

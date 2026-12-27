@@ -137,6 +137,19 @@ class Fenetre(ctk.CTk):
             text_color=t.texte, dropdown_fg_color=t.panneau, dropdown_text_color=t.texte,
             dropdown_hover_color=t.melange(t.action, 0.45), font=(POLICE, 13), dropdown_font=(POLICE, 13))
 
+    def _liste(self, parent, valeurs, commande=None, largeur=150):
+        """Menu dans lequel on peut aussi écrire."""
+        t = self.t
+        liste = ctk.CTkComboBox(
+            parent, values=valeurs, command=commande, width=largeur, height=34, corner_radius=4, border_width=1,
+            fg_color=t.panneau, border_color=t.bordure, button_color=t.bordure,
+            button_hover_color=t.melange(t.action, 0.45), text_color=t.texte, dropdown_fg_color=t.panneau,
+            dropdown_text_color=t.texte, dropdown_hover_color=t.melange(t.action, 0.45), font=(POLICE, 13),
+            dropdown_font=(POLICE, 13))
+        # Un clic sélectionne tout : on écrit directement par-dessus.
+        liste.bind("<FocusIn>", lambda e: e.widget.after_idle(e.widget.select_range, 0, "end"))
+        return liste
+
     def _curseur(self, parent, envoyer, mini=0):
         t = self.t
         return Curseur(parent, envoyer, mini, fg_color=t.bordure, progress_color=t.actif,
@@ -246,7 +259,7 @@ class Fenetre(ctk.CTk):
         self.l_recherche = self._texte(
             self.c_enceintes, "Recherche en cours… Le PC doit être sur le même réseau que l'enceinte.", self.t.pale)
         self.l_recherche.pack(fill="x", padx=12, pady=12)
-        aide = self._texte(page, "Musique : sans abonnement Premium, Spotify et YouTube Music jouent une station "
+        aide = self._texte(page, "Radio et podcast : choisis dans la liste ou écris un autre nom. Musique : sans abonnement Premium, Spotify et YouTube Music jouent une station "
                            "dans le style demandé, pas forcément le titre exact.", self.t.pale, taille=12)
         aide.configure(justify="left", wraplength=760)
         aide.pack(fill="x", padx=12, pady=(0, 8))
@@ -265,25 +278,42 @@ class Fenetre(ctk.CTk):
         t = self.t
         ligne = self._ligne_ecoute(cadre, "Radio")
         l["lancer"] = self._bouton(ligne, "Lancer", width=76)
-        l["radio"] = self._menu(ligne, list(self._radios), largeur=190)
-        l["lancer"].configure(command=lambda: commande(l["lancer"], "ecouter", self._radios[l["radio"].get()]))
+        l["radio"] = self._liste(ligne, [*self._radios, *ecoute.RADIOS_GOOGLE], largeur=190)
+
+        def lancer_radio(_=None):
+            nom = l["radio"].get().strip()
+            if nom in self._radios:
+                commande(l["lancer"], "ecouter", self._radios[nom])
+            elif nom:
+                self._demander(l, "lancer", ecoute.demande_radio(nom, l["nom_exact"]))
+
+        l["radio"].bind("<Return>", lancer_radio)
+        l["lancer"].configure(command=lancer_radio)
         l["lancer"].pack(side="right", padx=(8, 0))
         l["radio"].pack(side="left", fill="x", expand=True)
 
         ligne = self._ligne_ecoute(cadre, "Podcast")
-        l["episodes"] = {}
-        l["podcast"] = self._menu(ligne, list(ecoute.PODCASTS), lambda nom: self._choisir_podcast(l, nom), 190)
-        l["podcast"].set("Choisir")
+        l["episodes"], l["emission"] = {}, None  # émission dont les épisodes sont affichés
+        l["podcast"] = self._liste(ligne, list(ecoute.PODCASTS), lambda nom: self._choisir_podcast(l, nom), 210)
+        l["podcast"].set("Choisis ou écris")
         l["episode"] = self._menu(ligne, [""])
         l["episode"].configure(state="disabled", dynamic_resizing=False)
-        l["episode"].set("Choisis d'abord une émission")
-        l["ecouter"] = self._bouton(ligne, "Lancer", width=76, state="disabled")
+        l["episode"].set("Épisodes")
+        l["ecouter"] = self._bouton(ligne, "Chercher", width=84)
 
-        def lancer():
-            if episode := l["episodes"].get(l["episode"].get()):  # rien pendant le chargement
-                commande(l["ecouter"], "ecouter", episode)
+        def saisie(_=None):
+            l["ecouter"].configure(text="Lancer" if l["podcast"].get().strip() == l["emission"] else "Chercher")
 
-        l["ecouter"].configure(command=lancer)
+        def lancer_podcast(_=None):
+            nom = l["podcast"].get().strip()
+            if nom == l["emission"]:
+                commande(l["ecouter"], "ecouter", l["episodes"][l["episode"].get()])
+            elif nom and nom != "Choisis ou écris":
+                self._choisir_podcast(l, nom)
+
+        l["podcast"].bind("<KeyRelease>", saisie)
+        l["podcast"].bind("<Return>", lancer_podcast)
+        l["ecouter"].configure(command=lancer_podcast)
         l["podcast"].pack(side="left")
         l["ecouter"].pack(side="right", padx=(8, 0))
         l["episode"].pack(side="left", fill="x", expand=True, padx=(8, 0))
@@ -302,42 +332,52 @@ class Fenetre(ctk.CTk):
         texte = l["musique"].get().strip()
         if not texte:
             return self.dire("Écris d'abord un titre ou un artiste.", erreur=True)
+        self._demander(l, service, ecoute.demande_musique(texte, service, l["nom_exact"]))
 
+    def _demander(self, l, bouton, phrase):
+        """Fait lancer une écoute par l'Assistant et affiche sa réponse."""
         def reussi(reponse):
             if reponse:
                 return self.dire(reponse, erreur=ap.refus(reponse))
             self.dire("Google n'a pas répondu. Si rien ne démarre, réessaie.", erreur=True)
 
-        self.dire(f"Je demande à {service}…")
-        phrase = ecoute.demande_musique(texte, service, l["nom_exact"])
-        self.tache(lambda: self.assistant.dire(phrase), l[service], reussi)
+        self.dire("Je demande à Google…")
+        self.tache(lambda: self.assistant.dire(phrase), l[bouton], reussi)
 
     def _choisir_podcast(self, l, nom):
-        l["episodes"] = {}
-        l["ecouter"].configure(state="disabled")
+        """Affiche les épisodes d'une émission du menu, ou cherchée par son nom."""
+        l["episodes"], l["emission"] = {}, None
+        l["ecouter"].configure(state="disabled", text="Chercher")
         l["episode"].configure(state="disabled")
         l["episode"].set("Chargement…")
 
-        def recus(liste):
+        def recus(resultat):
             # Le thème a pu changer, ou une autre émission être choisie entre-temps.
-            if not l["podcast"].winfo_exists() or l["podcast"].get() != nom:
+            if not l["podcast"].winfo_exists():
                 return
-            if isinstance(liste, OverDomoError):
+            l["ecouter"].configure(state="normal")
+            if l["podcast"].get().strip() != nom:
+                return
+            if isinstance(resultat, OverDomoError):
                 l["episode"].set("Indisponible")
-                return self.dire(str(liste), erreur=True)
+                return self.dire(str(resultat), erreur=True)
+            trouve, liste = resultat
             for e in liste:
                 base = texte = court(f"{e['jour']}  {e['nom']}".strip(), 80)
                 n = 2
                 while texte in l["episodes"]:
                     texte, n = f"{base} ({n})", n + 1
                 l["episodes"][texte] = e
+            l["emission"] = trouve.strip()
+            l["podcast"].set(l["emission"])
             l["episode"].configure(values=list(l["episodes"]), state="normal")
             l["episode"].set(next(iter(l["episodes"])))
-            l["ecouter"].configure(state="normal")
+            l["ecouter"].configure(text="Lancer")
 
         def lire():
             try:
-                return ecoute.episodes(ecoute.PODCASTS[nom])
+                trouve, adresse = (nom, ecoute.PODCASTS[nom]) if nom in ecoute.PODCASTS else ecoute.chercher_podcast(nom)
+                return trouve, ecoute.episodes(adresse)
             except OverDomoError as e:
                 return e
 

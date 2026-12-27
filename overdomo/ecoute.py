@@ -40,6 +40,10 @@ RADIOS = {
     "Rock": _RF.format("fiprock"),
 }
 
+# Lancées par Google, qui passe par Radioplayer ou TuneIn, comme toute autre radio écrite par l'utilisateur.
+RADIOS_GOOGLE = ("Antipode", "Bel RTL", "Fun Radio Belgique", "LN Radio", "Nostalgie", "NRJ Belgique", "Radio Contact",
+                 "Vivacité")
+
 _FRANCE = "https://radiofrance-podcast.net/podcast09/rss_{}.xml"
 _AUDIOMEANS = "https://feeds.audiomeans.fr/feed/{}.xml"
 _ACAST = "https://feeds.acast.com/public/shows/{}"
@@ -73,6 +77,28 @@ _TAILLE_MAX = 5_000_000
 def demande_musique(texte: str, service: str, enceinte: str) -> str:
     """Phrase pour l'Assistant, qui lance lui-même le service sur l'enceinte."""
     return f"joue {' '.join(texte.split())} sur {service} sur {enceinte}"
+
+
+def demande_radio(nom: str, enceinte: str) -> str:
+    nom = " ".join(nom.split())
+    if not nom.lower().startswith("radio "):
+        nom = f"radio {nom}"
+    return f"joue la {nom} sur {enceinte}"
+
+
+def chercher_podcast(texte: str) -> tuple[str, str]:
+    """Nom et flux de l'émission la plus proche, dans l'annuaire public d'Apple."""
+    try:
+        reponse = requests.get("https://itunes.apple.com/search", timeout=15, params={
+            "media": "podcast", "country": "FR", "limit": 5, "term": " ".join(texte.split())})
+        reponse.raise_for_status()
+        resultats = reponse.json()["results"]
+    except (requests.RequestException, ValueError, KeyError) as e:
+        raise OverDomoError("La recherche de podcasts ne répond pas pour l'instant.") from e
+    for r in resultats:
+        if r.get("feedUrl", "").startswith(("http://", "https://")):
+            return r["collectionName"], r["feedUrl"]
+    raise OverDomoError(f"Aucun podcast trouvé pour « {texte} ».")
 
 
 def _episode(item) -> dict | None:
