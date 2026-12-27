@@ -10,7 +10,7 @@ from tkinter import filedialog
 
 import customtkinter as ctk
 
-from . import VERSION, OverDomoError, config, ecoute
+from . import VERSION, OverDomoError, annuaires, config, ecoute
 from . import appareils as ap
 from . import dessin
 from .recherche import Recherche
@@ -204,6 +204,15 @@ class Fenetre(ctk.CTk):
             fg_color=t.melange(t.bordure, 0.4), border_color=t.bordure, placeholder_text=invite,
             placeholder_text_color=t.pale)
 
+    def _onglets(self, parent, valeurs, commande, largeur):
+        t = self.t
+        onglets = ctk.CTkSegmentedButton(
+            parent, values=valeurs, command=commande, height=34, width=largeur, corner_radius=4, border_width=1,
+            dynamic_resizing=False, fg_color=t.bordure, selected_color=t.melange(t.action, 0.6),
+            selected_hover_color=t.melange(t.action, 0.8), unselected_color=t.panneau, unselected_hover_color=t.bordure,
+            text_color=t.texte, font=(POLICE, 13))
+        return onglets
+
     def _curseur(self, parent, envoyer, mini=0):
         t = self.t
         return Curseur(parent, envoyer, mini, fg_color=t.bordure, progress_color=t.actif,
@@ -228,8 +237,8 @@ class Fenetre(ctk.CTk):
         self.configure(fg_color=t.fond)
         for enfant in self.winfo_children():
             enfant.destroy()
-        self.favoris, self.suggestions = c["favoris"], None
-        self._recherches, self._gouts = [], None  # favoris dont on a, ou dont on attend, les suggestions
+        self.favoris, self.service = annuaires.actualiser(c["favoris"]), c["service"]
+        self._recherches, self.propositions, self._gouts = [], {}, {}  # par catégorie ; goûts : favoris déjà étudiés
         self._appareils = [{"piece": "Mes appareils", "type": ap.LUMIERE, "hors_ligne": False, **a}
                            for a in c["appareils"]]
         self._pieces = {ap.chez_google(a, "piece") for a in self._appareils}
@@ -374,58 +383,59 @@ class Fenetre(ctk.CTk):
         recherche = self._chercher(p, lambda media: self._partout("ecouter", media))
         self._ajouter_tuile({"panneau": cadre, "recherche": recherche}, TOUTES, dessin.MAISON, "Toutes", "Même écoute")
 
-    # --- Favoris et suggestions, communs à toutes les enceintes ---
+    # --- Favoris et propositions, communs à toutes les enceintes ---
 
     def _chercher(self, parent, lancer, enceinte=None):
         recherche = Recherche(parent, self, lancer, enceinte)
         recherche.pack(side="bottom", fill="both", expand=True, pady=(12, 0))  # sous les commandes, affichées plus tard
         self._recherches.append(recherche)
-        self._suggerer()
         return recherche
 
+    def favoris_de(self, categorie):
+        return [f for f in self.favoris if annuaires.categorie(f) == categorie]
+
     def est_favori(self, choix):
-        return ecoute.cle(choix) in map(ecoute.cle, self.favoris)
+        return annuaires.cle(choix) in map(annuaires.cle, self.favoris)
 
     def basculer_favori(self, choix):
-        reste = [f for f in self.favoris if ecoute.cle(f) != ecoute.cle(choix)]
+        reste = [f for f in self.favoris if annuaires.cle(f) != annuaires.cle(choix)]
         ajout = len(reste) == len(self.favoris)
         self.favoris = [*reste, choix] if ajout else reste
         config.enregistrer({**config.charger(), "favoris": self.favoris})
         self.dire(f"{choix['nom']} est dans tes favoris." if ajout else f"{choix['nom']} n'est plus dans tes favoris.")
-        self._suggerer()
+        self.proposer(annuaires.categorie(choix))
+        self._montrer_recherches()
+
+    def _montrer_recherches(self):
         for recherche in self._recherches:
             recherche.montrer(debut=False)
 
-    def _suggerer(self):
-        """Cherche des podcasts du style des favoris ; les anciens restent affichés en attendant."""
-        favoris = self.favoris
-        if self._gouts is not favoris:
-            self._gouts = favoris
+    def proposer(self, categorie):
+        """Cherche ce qui ressemble aux favoris ; les anciennes propositions restent affichées en attendant."""
+        favoris = self.favoris_de(categorie)
+        gouts = list(map(annuaires.cle, favoris))
+        if self._gouts.get(categorie) == gouts:
+            return
+        self._gouts[categorie] = gouts
 
-            def chercher():
-                try:
-                    return ecoute.suggestions(favoris)
-                except OverDomoError:
-                    return []
+        def chercher():
+            try:
+                return annuaires.propositions(categorie, favoris)
+            except OverDomoError:
+                return []
 
-            def recues(suggestions):
-                if self._gouts is favoris:
-                    self.suggestions = suggestions
-                    for recherche in self._recherches:
-                        if recherche.winfo_exists():
-                            recherche.montrer(debut=False)
+        def recues(propositions):
+            if self._gouts.get(categorie) is gouts:
+                self.propositions[categorie] = propositions
+                self._montrer_recherches()
+                if not propositions:  # panne : on réessaiera à la prochaine action, et surtout pas en boucle
+                    del self._gouts[categorie]
 
-            self.tache(chercher, fini=recues)
+        self.tache(chercher, fini=recues)
 
-    def demander(self, phrase, bouton):
-        """Fait lancer une écoute par l'Assistant et affiche sa réponse."""
-        def reussi(reponse):
-            if reponse:
-                return self.dire(reponse, erreur=ap.refus(reponse))
-            self.dire("Google n'a pas répondu. Si rien ne démarre, réessaie.", erreur=True)
-
-        self.dire("Je demande à Google…")
-        self.tache(lambda: self.assistant.dire(phrase), bouton, reussi)
+    def choisir_service(self, service):
+        self.service = service
+        config.enregistrer({**config.charger(), "service": service})
 
     def _creer_enceinte(self, ident):
         t = self.t

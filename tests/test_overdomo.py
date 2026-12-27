@@ -25,12 +25,21 @@ from google.auth.exceptions import RefreshError
 
 from overdomo import OverDomoError, config, misesajour
 from overdomo import appareils as ap
-from overdomo import ecoute
+from overdomo import annuaires, ecoute
 from overdomo.dessin import Bouton, Choix, Tuile
 from overdomo.assistant import Assistant, html_en_texte
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
 from overdomo.themes import THEMES
+
+
+def connu(nom):
+    return next(c for liste in annuaires.CATALOGUE.values() for c in liste if c["nom"] == nom)
+
+
+def vider_annuaires():
+    for cache in (annuaires.chercher_annuaire, annuaires._radios_du_style, annuaires._podcasts_du_style, annuaires._artistes_proches):
+        cache.cache_clear()
 
 
 class TestAssistant(unittest.TestCase):
@@ -275,57 +284,118 @@ class TestPodcasts(unittest.TestCase):
             {"nom": "C", "jour": "26/12", "url": "https://x.test/c.m4a", "type": "audio/mp4"}])
         self.assertEqual(len(self.lire(flux(*[(str(i), "https://x.test/a.mp3", "audio/mpeg") for i in range(60)]))), ecoute.EPISODES)
 
-    def test_annuaire(self):
-        ecoute.chercher_annuaire.cache_clear()
-        with patch("overdomo.ecoute.requests.get") as get:
-            get.return_value.json.return_value = {"results": [
-                {"collectionName": "Sans flux", "collectionId": 1},
-                {"collectionName": "B", "collectionId": 2, "feedUrl": "https://x.test/b", "genreIds": ["1487", "26"],
-                 "genres": ["Histoire", "Podcasts"]}]}
-            b = {"type": "podcast", "nom": "B", "url": "https://x.test/b", "id": 2, "styles": [["1487", "Histoire"]]}
-            self.assertEqual([ecoute.chercher_annuaire("b"), ecoute.chercher_annuaire("b")], [[b], [b]])
-            self.assertEqual(get.call_count, 1)  # déjà cherché
-            get.side_effect = requests.ConnectionError()
-            with self.assertRaisesRegex(OverDomoError, "annuaire"):
-                ecoute.chercher_annuaire("autre")
-
-    def test_recherche_locale(self):
-        def noms(texte):
-            return [c["nom"] for c in ecoute.chercher(texte, ecoute.CATALOGUE)]
-
-        self.assertEqual(noms("  HEURE  "), ["L'Heure du crime"])
-        self.assertEqual(noms("annees 80"), ["Années 80"])
-        self.assertEqual(noms("podcast histoire"), ["Le Cours de l'histoire", "Un jour dans l'histoire (RTBF)"])
-        self.assertEqual(noms("radio")[:3], ["Radio Contact", "Fun Radio Belgique", "LN Radio"])  # les noms d'abord
-        self.assertEqual(len(noms("radio")), len(ecoute.RADIOS) + len(ecoute.RADIOS_GOOGLE))
-        self.assertEqual((noms(""), noms("...")), ([], []))
-        self.assertEqual(len(set(map(ecoute.cle, ecoute.CATALOGUE))), len(ecoute.CATALOGUE))
-
-    def test_suggestions(self):
-        """Chaque style est représenté selon son poids, sans les favoris ni les doublons."""
-        ecoute._classement.cache_clear()
-        crime = {"type": "podcast", "nom": "Crime", "url": "u", "id": 1, "styles": [["1488", "Criminologie"]]}
-        histoire = {**crime, "nom": "Histoire", "id": 2, "styles": [["1487", "Histoire"]]}
-        classements = {"1488": [1, 10, 11, 12, 13], "1487": [2, 10, 20, 21, 22]}
-
-        def annuaire(adresse, **p):
-            if adresse == "lookup":
-                return {"results": [{"collectionName": f"P{i}", "collectionId": int(i), "feedUrl": f"https://x.test/{i}",
-                                     "genreIds": ["1324", "26"], "genres": ["Culture", "Podcasts"]} for i in p["id"].split(",")]}
-            return {"feed": {"entry": [{"id": {"attributes": {"im:id": str(i)}}} for i in classements[adresse.split("=")[-1][:4]]]}}
-
-        with patch("overdomo.ecoute._annuaire", side_effect=annuaire):
-            l = ecoute.suggestions([crime, {**crime, "id": 3}, histoire], 6)
-            self.assertEqual(ecoute.suggestions([]), [])
-        self.assertEqual(sorted(c["id"] for c in l), [10, 11, 12, 13, 20, 21])
-        self.assertEqual([c["styles"][0][1] for c in l].count("Criminologie"), 4)
-        self.assertEqual(l[0]["styles"][1], ["1324", "Culture"])
-
     def test_flux_casse(self):
         with self.assertRaisesRegex(OverDomoError, "répond pas"):
             self.lire(b"<html><p>panne</html>")
         with self.assertRaisesRegex(OverDomoError, "Aucun"):
             self.lire(flux())
+
+
+class TestAnnuaires(unittest.TestCase):
+    def setUp(self):
+        vider_annuaires()
+        self.lire = patch("overdomo.annuaires.requests.get", side_effect=self.repondre).start()
+        self.addCleanup(patch.stopall)
+        self.reponses = {}
+
+    def repondre(self, adresse, params, timeout):
+        """La réponse prévue pour la première adresse qui convient ; une fonction reçoit les paramètres."""
+        contenu = next(r for morceau, r in self.reponses.items() if morceau in adresse)
+        if isinstance(contenu, Exception):
+            raise contenu
+        return MagicMock(**{"json.return_value": contenu(params) if callable(contenu) else contenu})
+
+    @staticmethod
+    def station(nom, **plus):
+        return {"name": nom, "url_resolved": f"http://x.test/{len(nom)}", "codec": "MP3", "hls": 0, "countrycode": "FR",
+                "tags": "rock", **plus}
+
+    def test_podcasts(self):
+        self.reponses["search"] = {"results": [
+            {"collectionName": "Sans flux", "collectionId": 1},
+            {"collectionName": "B", "collectionId": 2, "feedUrl": "https://x.test/b", "genreIds": ["1487", "26"],
+             "genres": ["Histoire", "Podcasts"]}]}
+        b = {"type": "podcast", "nom": "B", "url": "https://x.test/b", "id": 2, "styles": [["1487", "Histoire"]]}
+        self.assertEqual([annuaires.chercher_annuaire("Podcast", "b") for _ in "12"], [[b], [b]])
+        self.assertEqual(self.lire.call_count, 1)  # déjà cherché
+        self.reponses["search"] = requests.ConnectionError()
+        with self.assertRaisesRegex(OverDomoError, "annuaire"):
+            annuaires.chercher_annuaire("Podcast", "autre")
+
+    def test_radios(self):
+        """Seulement ce qu'une enceinte sait lire, sans doublon, la région d'abord, et un serveur de secours."""
+        self.reponses = {"all.api": requests.ConnectionError(), "de1.api": [
+            self.station("Loin", countrycode="JP"), self.station("## Proche HD", codec="AAC+", tags="1980s,classic rock"),
+            self.station("proche", countrycode="BE"), self.station("Ogg", codec="OGG"), self.station("Hls", hls=1),
+            self.station(" "), self.station("Fichier", url_resolved="file:///c:/x")]}
+        l = annuaires.chercher_annuaire("Radio", "x")
+        self.assertEqual([(c["nom"], c["format"]) for c in l], [("Proche HD", "audio/aac"), ("Loin", "audio/mpeg")])
+        self.assertEqual([annuaires.detail(c) for c in l], ["Rock, Années 80 · France", "Rock · JP"])
+
+    def test_musique(self):
+        self.reponses = {
+            "search/artist": {"data": [{"name": "Téléphone", "id": 1}, {"name": "Lady Gaga", "id": 2}]},
+            "search/track": {"data": [{"title": t, "id": i, "artist": {"name": "Téléphone", "id": 1}} for i, t in enumerate(("Cendrillon", "Cendrillon", "Ça"))]}}
+        l = annuaires.chercher_annuaire("Musique", "telephone")
+        self.assertEqual([(c["type"], c["nom"], annuaires.detail(c)) for c in l],
+                         [("artiste", "Téléphone", "Artiste"), ("titre", "Cendrillon", "Téléphone"), ("titre", "Ça", "Téléphone")])
+
+    def test_recherche_locale(self):
+        def noms(categorie, texte):
+            return [c["nom"] for c in annuaires.chercher(texte, annuaires.CATALOGUE[categorie])]
+
+        self.assertEqual(noms("Podcast", "  HEURE  "), ["L'Heure du crime"])
+        self.assertEqual(noms("Radio", "annees 80"), ["Années 80", "Nostalgie"])  # le nom, puis le style
+        self.assertEqual(noms("Podcast", "histoire"), ["Le Cours de l'histoire", "Un jour dans l'histoire (RTBF)"])
+        self.assertEqual((noms("Radio", ""), noms("Radio", "...")), ([], []))
+
+    def test_catalogue(self):
+        self.assertEqual(len(annuaires.CATALOGUE["Radio"]), len(ecoute.RADIOS) + len(ecoute.RADIOS_GOOGLE))
+        for nom, choix in annuaires.CATALOGUE.items():
+            self.assertEqual(len(set(map(annuaires.cle, choix))), len(choix))
+            self.assertTrue(all(c["styles"] and annuaires.categorie(c) == nom for c in choix))
+
+    def test_doublons(self):
+        """Une même radio porte plusieurs noms ; la première garde sa place."""
+        a, b, c = (annuaires._choix("radio", nom) for nom in ("Classic 21", "Autre", "RTBF Classic21"))
+        self.assertEqual(annuaires.uniques([a, b, c]), [a, b])
+        ancien = {**connu("FIP"), "url": "http://vieux.test", "styles": []}
+        self.assertEqual(annuaires.actualiser([ancien, b]), [connu("FIP"), b])  # adresse remise à jour
+
+    def test_propositions_podcasts(self):
+        """Chaque style est représenté selon son poids, sans les favoris ni les doublons."""
+        crime = {"type": "podcast", "nom": "Crime", "url": "u", "id": 1, "styles": [["1488", "Criminologie"]]}
+        histoire = {**crime, "nom": "Histoire", "id": 2, "styles": [["1487", "Histoire"]]}
+        self.reponses = {f"genre={style}": {"feed": {"entry": [{"id": {"attributes": {"im:id": str(i)}}} for i in l]}}
+                         for style, l in (("1488", [1, 10, 11, 12, 13]), ("1487", [2, 10, 20, 21, 22]))}
+        self.reponses["lookup"] = lambda p: {"results": [
+            {"collectionName": f"P{i}", "collectionId": int(i), "feedUrl": f"https://x.test/{i}",
+             "genreIds": ["1324", "26"], "genres": ["Culture", "Podcasts"]} for i in p["id"].split(",")]}
+        with patch("overdomo.annuaires.PROPOSITIONS", 6):
+            l = annuaires.propositions("Podcast", [crime, {**crime, "id": 3}, histoire])
+        self.assertEqual(sorted(c["id"] for c in l), [10, 11, 12, 13, 20, 21])
+        self.assertEqual([c["styles"][0][1] for c in l].count("Criminologie"), 4)
+        self.assertEqual(l[0]["styles"][1], ["1324", "Culture"])
+        self.assertEqual(annuaires.propositions("Podcast", []), annuaires.CATALOGUE["Podcast"])
+
+    def test_propositions_radios(self):
+        self.reponses["stations"] = lambda p: [self.station(f"{p['tag']} {i}", tags=p["tag"]) for i in range(3)]
+        l = annuaires.propositions("Radio", [connu("Classic 21"), connu("Jazz")])
+        self.assertEqual([c["nom"] for c in l[:4]], ["Rock", "jazz 0", "rock 0", "jazz 1"])
+        self.assertEqual(annuaires.titre_propositions("Radio", [connu("Jazz")]), "Pour toi : Jazz")
+        self.assertEqual(annuaires.propositions("Radio", []), annuaires.CATALOGUE["Radio"])
+
+    def test_propositions_musique(self):
+        proches = {"1": ["A", "Commun", "Moi 2"], "2": ["B", "Commun"]}
+        self.reponses = {f"artist/{i}/related": {"data": [{"name": n, "id": 10 + len(n)} for n in l]} for i, l in proches.items()}
+        self.reponses["chart"] = {"data": [{"name": "Du moment", "id": 9}]}
+        artiste = annuaires._choix("artiste", "Moi 1", ident=1)
+        titre = {**annuaires._choix("titre", "Chanson", ident=5), "artiste": "Moi 2", "artiste_id": 2}
+        l = annuaires.propositions("Musique", [artiste, titre])
+        self.assertEqual([(c["nom"], annuaires.detail(c)) for c in l],
+                         [("Commun", "Proche de Moi 2"), ("A", "Proche de Moi 1"), ("B", "Proche de Moi 2")])
+        self.assertEqual(annuaires.titre_propositions("Musique", [artiste, titre]), "Pour toi : proche de Moi 2, Moi 1")
+        self.assertEqual([c["nom"] for c in annuaires.propositions("Musique", [])], ["Du moment"])
 
 
 class TestFenetre(unittest.TestCase):
@@ -339,9 +409,8 @@ class TestFenetre(unittest.TestCase):
         config.enregistrer({**config.DEFAUT, "appareils": ap.lire_page(PAGE)})
         self.reponses = {"est-ce que la lumière est allumée ?": "Divan est allumé. Et 2 lumières sont éteintes"}
         self.assistant.dire.side_effect = lambda q, langue=None: self.reponses.get(q, "D'accord")
-        for cache in (ecoute.chercher_annuaire, ecoute._classement):
-            cache.cache_clear()
-        self.annuaire = patch("overdomo.ecoute._annuaire", return_value={}).start()  # jamais d'Internet dans les tests
+        vider_annuaires()
+        self.annuaire = patch("overdomo.annuaires._lire", return_value={}).start()  # jamais d'Internet dans les tests
         self.addCleanup(patch.stopall)
         self.f = Fenetre(self.assistant, self.enceintes, self.maj)
         self.f.withdraw()
@@ -756,7 +825,8 @@ class TestFenetre(unittest.TestCase):
         l["recherche"].ecrire("fip")
         l["recherche"]._premier()
         self.attendre(lambda: self.enceintes.commander.called)
-        self.enceintes.commander.assert_called_with("u1", "ecouter", {"nom": "FIP", "url": ecoute.RADIOS["FIP"]})
+        self.enceintes.commander.assert_called_with("u1", "ecouter", {
+            "nom": "FIP", "url": ecoute.RADIOS["FIP"], "type": "audio/mpeg"})
 
     def deux_enceintes(self):
         salon = self.enceintes.lister.return_value[0]
@@ -769,17 +839,23 @@ class TestFenetre(unittest.TestCase):
         _, cuisine = self.deux_enceintes()
         self.attendre(lambda: self.assistant.dire.called)  # lecture des états à l'ouverture
         self.assistant.dire.reset_mock()
-        cuisine, boutons = cuisine["recherche"], cuisine["recherche"].boutons
-        boutons["Spotify"].invoke()
+        cuisine = cuisine["recherche"]
+        cuisine.choisir("Musique")
+        cuisine._premier()  # rien d'écrit : rien à demander
         self.assistant.dire.assert_not_called()
         cuisine.ecrire(" Rick  Astley ")
-        demande = "joue Rick Astley sur YouTube Music sur Cuisine"
-        for reponse, attendu in (("Je la lance sur Cuisine…", "Je la lance"), ("", "pas répondu")):
-            self.reponses[demande] = reponse
-            boutons["YouTube Music"].invoke()
-            self.attendre(lambda: attendu in self.f.message.cget("text"))
-            self.assistant.dire.assert_called_with(demande)
-            self.attendre(lambda: boutons["YouTube Music"].cget("state") == "normal")
+        titre = {**annuaires._choix("titre", "Together (Live) [2006]", ident=1), "artiste": "Rick Astley", "artiste_id": 2}
+        for service, agir, demande in (
+                ("YouTube Music", cuisine._premier, "joue Rick Astley sur YouTube Music sur Cuisine"),
+                ("Spotify", cuisine._premier, "joue Rick Astley sur Spotify sur Cuisine"),
+                ("Spotify", lambda: cuisine._agir("lancer", titre), "joue Together de Rick Astley sur Spotify sur Cuisine")):
+            self.f.choisir_service(service)
+            for reponse, attendu in (("Je la lance sur Cuisine…", "Je la lance"), ("", "pas répondu")):
+                self.reponses[demande] = reponse
+                agir()
+                self.attendre(lambda: attendu in self.f.message.cget("text"))
+                self.assistant.dire.assert_called_with(demande)
+        self.assertEqual(config.charger()["service"], "Spotify")
 
     @staticmethod
     def cases(recherche, section=0):
@@ -788,6 +864,7 @@ class TestFenetre(unittest.TestCase):
     def test_podcast_par_enceinte(self):
         salon, cuisine = (l["recherche"] for l in self.deux_enceintes())
         double = [{"nom": "Titre", "jour": "26/12", "url": f"https://x.test/{i}.mp3", "type": "audio/mpeg"} for i in (1, 2)]
+        cuisine.choisir("Podcast")
         cuisine.ecrire("legend")
         legend = self.cases(cuisine)["LEGEND"]["valeur"]
         with patch("overdomo.ecoute.episodes", side_effect=lambda _: time.sleep(0.1) or double):
@@ -810,48 +887,86 @@ class TestFenetre(unittest.TestCase):
 
     def test_recherche_en_direct(self):
         salon = self.deux_enceintes()[0]["recherche"]
+        salon.choisir("Podcast")
         self.annuaire.reset_mock()
         self.annuaire.return_value = {"results": [
-            {"collectionName": "Rock en stock", "collectionId": 7, "feedUrl": "https://x.test/7"},
-            {"collectionName": "LEGEND", "collectionId": ecoute.PODCASTS["LEGEND"][1], "feedUrl": "https://x.test/8"}]}
-        for texte in ("r", "ro", "roc", "rock"):
+            {"collectionName": "Histoires de France", "collectionId": 7, "feedUrl": "https://x.test/7"},
+            {"collectionName": "Le Cours de l'histoire", "collectionId": ecoute.PODCASTS["Le Cours de l'histoire"][1], "feedUrl": "https://x.test/8"}]}
+        for texte in ("h", "hi", "his", "hist"):
             salon.ecrire(texte)
-        self.assertEqual(list(self.cases(salon)), ["Rock"])  # tout de suite, sans Internet
-        self.attendre(lambda: "Rock en stock" in self.cases(salon))
-        self.assertEqual([c.args[0] for c in self.annuaire.call_args_list], ["search"])  # une demande, pas une par lettre
-        salon.ecrire("legend")
+        locaux = ["Le Cours de l'histoire", "Un jour dans l'histoire (RTBF)"]
+        self.assertEqual(list(self.cases(salon)), locaux)  # tout de suite, sans Internet
         self.attendre(lambda: isinstance(salon._annuaire, list))
-        self.assertEqual(list(self.cases(salon)).count("LEGEND"), 1)
+        self.assertEqual([c["nom"] for c in salon.grille._sections[0]["cases"]], [*locaux, "Histoires de France"])
+        self.assertEqual([c.args[0].split("/")[-1] for c in self.annuaire.call_args_list], ["search"])  # une demande, pas une par lettre
         self.annuaire.side_effect = OverDomoError("L'annuaire ne répond pas")
         salon.ecrire("zzzz")
         self.attendre(lambda: "ne répond pas" in salon.grille._sections[0]["aide"])
         salon.ecrire("")
-        self.assertEqual([s["titre"] for s in salon.grille._sections], ["Mes favoris", "Radios et podcasts"])
+        self.assertEqual([s["titre"] for s in salon.grille._sections], ["Mes podcasts", "Quelques podcasts"])
 
-    def test_favoris_et_suggestions(self):
+    def test_trois_categories(self):
+        """Chaque catégorie a sa recherche, ses favoris et ses propositions."""
+        salon = self.deux_enceintes()[0]["recherche"]
+        artiste = annuaires._choix("artiste", "Téléphone", ident=1)
+        with patch("overdomo.annuaires.propositions", side_effect=lambda cat, favoris: [
+                {**annuaires._choix("artiste" if cat == "Musique" else cat.lower(), f"Pour {cat}", ident=99), "url": "http://x.test"}]):
+            for choix in (connu("Rock"), connu("LEGEND"), artiste):
+                salon._agir("etoile", choix)
+            for cat, favori, titre in (("Radio", "Rock", "Mes radios"), ("Podcast", "LEGEND", "Mes podcasts"),
+                                       ("Musique", "Téléphone", "Mes artistes et titres")):
+                salon.choisir(cat)
+                self.assertEqual((salon.grille._sections[0]["titre"], list(self.cases(salon))), (titre, [favori]))
+                self.attendre(lambda: f"Pour {cat}" in self.cases(salon, 1))
+                self.assertEqual(bool(salon.services.winfo_manager()), cat == "Musique")
+        salon.choisir("Radio")
+        salon.ecrire("legend")  # un podcast n'est pas une radio
+        self.assertNotIn("LEGEND", self.cases(salon))
+        salon.choisir("Podcast")  # ce qui est écrit est cherché dans la nouvelle catégorie
+        self.assertIn("LEGEND", self.cases(salon))
+
+    def test_favoris_et_propositions(self):
         salon, cuisine = (l["recherche"] for l in self.deux_enceintes())
+        for recherche in (salon, cuisine):
+            recherche.choisir("Podcast")
         propose = {"type": "podcast", "nom": "Home", "url": "https://x.test/h", "id": 9, "styles": [["1488", "Criminologie"]]}
-        crime = next(c for c in ecoute.CATALOGUE if c["nom"] == "L'Heure du crime")
-        with patch("overdomo.ecoute.suggestions", return_value=[propose]) as suggerer:
+        crime = connu("L'Heure du crime")
+        with patch("overdomo.annuaires.propositions", return_value=[propose]) as proposer:
             salon._agir("etoile", crime)
-            self.attendre(lambda: "Home" in self.cases(cuisine, 1))  # favoris et suggestions valent pour toutes
-            suggerer.assert_called_once_with([crime])
+            self.attendre(lambda: "Home" in self.cases(cuisine, 1))  # favoris et propositions valent pour toutes
+            proposer.assert_called_once_with("Podcast", [crime])
             self.assertEqual(cuisine.grille._sections[1]["titre"], "Pour toi : Criminologie")
             self.assertTrue(self.cases(cuisine)["L'Heure du crime"]["etoile"])
             self.assertEqual(config.charger()["favoris"], [crime])
             self.f._construire()  # relus au démarrage suivant
             self.f._actualiser()
             salon = self.f._lignes["u1"]["recherche"]
+            salon.choisir("Podcast")
             self.attendre(lambda: "Home" in self.cases(salon, 1))
             salon._agir("etoile", self.cases(salon)["L'Heure du crime"]["valeur"])
         self.assertEqual(config.charger()["favoris"], [])
-        self.assertEqual(salon.grille._sections[1]["titre"], "Radios et podcasts")
+        self.assertEqual(salon.grille._sections[1]["titre"], "Quelques podcasts")
+
+    def test_propositions_en_panne(self):
+        """Sans Internet, on le dit ; on réessaie à la prochaine action, pas en boucle."""
+        salon = self.deux_enceintes()[0]["recherche"]
+        with patch("overdomo.annuaires.propositions", side_effect=OverDomoError("panne")) as proposer:
+            salon.choisir("Musique")
+            self.attendre(lambda: "ne répond pas" in salon.grille._sections[1]["aide"])
+            fin = time.time() + 0.4
+            while time.time() < fin:
+                self.f.update()
+                time.sleep(0.01)
+            self.assertEqual(proposer.call_count, 1)
+            salon.choisir("Musique")
+            self.attendre(lambda: proposer.call_count == 2)
 
     def test_toutes_les_enceintes(self):
         self.deux_enceintes()
         toutes = self.f._lignes["toutes"]["recherche"]
+        self.assertEqual(toutes.onglets.cget("values"), ["Radio", "Podcast"])
         toutes.ecrire("contact")
-        self.assertEqual((self.cases(toutes), toutes.boutons), ({}, {}))  # Google ne vise qu'une enceinte à la fois
+        self.assertEqual(self.cases(toutes), {})  # Google ne vise qu'une enceinte à la fois
         toutes.ecrire("jazz")
         toutes._premier()
         self.attendre(lambda: self.enceintes.commander.call_count == 2)
@@ -889,24 +1004,18 @@ class TestFenetre(unittest.TestCase):
     def test_radio_ecrite(self):
         cuisine = self.deux_enceintes()[1]["recherche"]
         self.attendre(lambda: self.assistant.dire.called)
-        bouton = cuisine.boutons["Autre radio"]
-        for ecrit, dit in (("  Sud  Radio ", "joue la radio Sud Radio sur Cuisine"), ("Radio Contact", "joue la Radio Contact sur Cuisine")):
-            self.reponses[dit] = f"Je lance {ecrit}"
+        for ecrit, case, dit in (("  Sud  Radio ", "« Sud Radio »", "joue la radio Sud Radio sur Cuisine"),
+                                 ("contact", "Radio Contact", "joue la Radio Contact sur Cuisine")):
+            self.reponses[dit] = f"Je lance {case}"
             cuisine.ecrire(ecrit)
-            self.attendre(lambda: bouton.cget("state") == "normal")
-            bouton.invoke()
-            self.attendre(lambda: ecrit in self.f.message.cget("text"))
+            cuisine._agir("lancer", self.cases(cuisine)[case]["valeur"])
+            self.attendre(lambda: self.f.message.cget("text") == f"Je lance {case}")
             self.assistant.dire.assert_called_with(dit)
-        self.assistant.dire.reset_mock()
-        self.attendre(lambda: bouton.cget("state") == "normal")
-        cuisine._premier()  # la même, choisie dans les résultats
-        self.attendre(lambda: self.assistant.dire.called)
-        self.assistant.dire.assert_called_with("joue la Radio Contact sur Cuisine")
         self.enceintes.commander.assert_not_called()
 
     def test_theme_change_pendant_le_chargement(self):
         cuisine = self.deux_enceintes()[1]["recherche"]
-        legend = next(c for c in ecoute.CATALOGUE if c["nom"] == "LEGEND")
+        legend = connu("LEGEND")
         with patch("overdomo.ecoute.episodes", side_effect=lambda _: time.sleep(0.3) or []):
             cuisine._ouvrir(legend)
             cuisine.ecrire("rock")

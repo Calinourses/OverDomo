@@ -1,10 +1,7 @@
-"""Radios et podcasts gratuits proposés pour les enceintes : catalogue, recherche et suggestions."""
+"""Radios et podcasts gratuits proposés pour les enceintes, et phrases qui lancent une écoute par Google."""
 
-import unicodedata
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+import re
 from email.utils import parsedate_to_datetime
-from functools import lru_cache
 from xml.etree.ElementTree import ParseError, XMLPullParser
 
 import requests
@@ -74,20 +71,15 @@ PODCASTS = {
     "Transfert": (_AUDIOMEANS.format("f02d124c-01fa-4ddc-a6fe-9363f52c58bc"), 1567870398, "1324"),
     "Un jour dans l'histoire (RTBF)": (_AUDIOMEANS.format("6fb5b06a-59ac-473f-a5a7-e4ed3b568346"), 698140598, "1487"),
 }
-_STYLES = {
-    "1303": "Humour", "1304": "Éducation", "1310": "Musique", "1324": "Culture et société", "1487": "Histoire",
-    "1488": "Criminologie", "1489": "Actualités", "1490": "Actualité économique", "1502": "Loisirs",
-    "1509": "Jeux vidéo", "1526": "Actus du jour", "1529": "Actualités sportives", "1530": "Actualité : analyses",
-    "1531": "Divertissement", "1533": "Sciences", "1537": "Nature", "1543": "Documentaire", "1545": "Sports",
-    "1546": "Football"}
-_STYLES_RADIOS = {"France Inter": "", "La Première": "", "France Info": "1489", "France Culture": "1324"}
 SERVICES = ("Spotify", "YouTube Music")
 EPISODES = 20
 _TAILLE_MAX = 5_000_000
 
 
-def demande_musique(texte: str, service: str, enceinte: str) -> str:
+def demande_musique(texte: str, service: str, enceinte: str, artiste: str = "") -> str:
     """Phrase pour l'Assistant, qui lance lui-même le service sur l'enceinte."""
+    if artiste:  # « Un autre monde (Remasterisé) » se demande sans les parenthèses
+        texte = f"{re.sub(r'[(\[].*?[)\]]', ' ', texte).strip() or texte} de {artiste}"
     return f"joue {' '.join(texte.split())} sur {service} sur {enceinte}"
 
 
@@ -96,112 +88,6 @@ def demande_radio(nom: str, enceinte: str) -> str:
     if not nom.lower().startswith("radio "):
         nom = f"radio {nom}"
     return f"joue la {nom} sur {enceinte}"
-
-
-# --- Catalogue, recherche et suggestions ---
-# Un choix est un dictionnaire : type (radio, google ou podcast), nom, url, id (annuaire) et styles [[numéro, nom]…].
-
-def _choix(genre: str, nom: str, url: str = "", ident: int = 0, styles: str = "") -> dict:
-    return {"type": genre, "nom": nom, "url": url, "id": ident, "styles": [[s, _STYLES[s]] for s in styles.split()]}
-
-
-CATALOGUE = [
-    *(_choix("radio", nom, url, styles=_STYLES_RADIOS.get(nom, "1310")) for nom, url in RADIOS.items()),
-    *(_choix("google", nom, styles="1310") for nom in RADIOS_GOOGLE),
-    *(_choix("podcast", nom, *infos) for nom, infos in PODCASTS.items())]
-
-
-def cle(choix: dict) -> tuple:
-    """Identité d'un choix, la même dans le catalogue, l'annuaire et les favoris."""
-    podcast = choix["type"] == "podcast"
-    return podcast, podcast and choix["id"] or choix["nom"].lower()
-
-
-def detail(choix: dict) -> str:
-    if choix["type"] != "podcast":
-        return "Radio"
-    return f"Podcast · {choix['styles'][0][1]}" if choix["styles"] else "Podcast"
-
-
-def simplifier(texte: str) -> str:
-    """Sans accents, majuscules ni ponctuation : « L'Été » devient « l ete »."""
-    texte = unicodedata.normalize("NFKD", texte.lower().replace("œ", "oe"))
-    return " ".join("".join(c if c.isalnum() else " " for c in texte if not unicodedata.combining(c)).split())
-
-
-def chercher(texte: str, choix: list[dict]) -> list[dict]:
-    """Choix qui contiennent tous les mots écrits, dans leur nom ou leur style ; les noms les plus proches d'abord."""
-    demande = simplifier(texte)
-    trouves = []
-    for c in choix:
-        nom = simplifier(c["nom"])
-        tout = f" {nom} {simplifier(detail(c))}"
-        if demande and all(mot in tout for mot in demande.split()):
-            rang = 0 if nom.startswith(demande) else 1 if f" {demande}" in f" {nom}" else 2 if demande in nom else 3
-            trouves.append((rang, c))
-    return [c for _, c in sorted(trouves, key=lambda x: x[0])]
-
-
-def _annuaire(adresse: str, **parametres) -> dict:
-    """Annuaire public de podcasts d'Apple, sans compte."""
-    try:
-        reponse = requests.get(f"https://itunes.apple.com/{adresse}", timeout=15, params=parametres)
-        reponse.raise_for_status()
-        return reponse.json()
-    except (requests.RequestException, ValueError) as e:
-        raise OverDomoError("L'annuaire des podcasts ne répond pas pour l'instant.") from e
-
-
-def _podcasts(donnees: dict) -> list[dict]:
-    return [{"type": "podcast", "nom": " ".join(r["collectionName"].split()), "url": r["feedUrl"], "id": r["collectionId"],
-             "styles": [[s, nom] for s, nom in zip(r.get("genreIds", ()), r.get("genres", ())) if s != "26"]}
-            for r in donnees.get("results", ())
-            if r.get("collectionName") and r.get("collectionId") and r.get("feedUrl", "").startswith(("http://", "https://"))]
-
-
-@lru_cache(64)
-def chercher_annuaire(texte: str) -> list[dict]:
-    return _podcasts(_annuaire("search", media="podcast", country="FR", limit=25, term=" ".join(texte.split())))
-
-
-@lru_cache(32)
-def _classement(style: str) -> list[int]:
-    """Numéros des podcasts les plus suivis d'un style."""
-    entrees = _annuaire(f"fr/rss/toppodcasts/limit=40/genre={style}/json").get("feed", {}).get("entry", [])
-    return [int(e["id"]["attributes"]["im:id"]) for e in (entrees if isinstance(entrees, list) else [entrees])]
-
-
-def gouts(favoris: list[dict]) -> tuple[dict[str, int], dict[str, str]]:
-    """Poids de chaque style dans les favoris, et nom des styles. Le style principal d'un podcast compte triple."""
-    poids, noms = Counter(), {}
-    for f in favoris:
-        for i, (style, nom) in enumerate(f["styles"]):
-            poids[style] += 3 if f["type"] == "podcast" and not i else 1
-            noms[style] = nom
-    return dict(poids.most_common(4)), noms
-
-
-def suggestions(favoris: list[dict], nombre: int = 24) -> list[dict]:
-    """Podcasts les plus suivis dans les styles des favoris, chaque style selon son poids."""
-    poids, noms = gouts(favoris)
-    if not poids:
-        return []
-    with ThreadPoolExecutor(len(poids)) as fils:
-        files = {style: list(liste) for style, liste in zip(poids, fils.map(_classement, poids))}
-    vus, pris, retenus = {f["id"] for f in favoris}, Counter(), {}
-    while len(retenus) < nombre and any(files.values()):
-        style = max((s for s in files if files[s]), key=lambda s: poids[s] / (pris[s] + 1))
-        ident = files[style].pop(0)
-        if ident not in vus:
-            vus.add(ident)
-            pris[style] += 1
-            retenus[ident] = style
-    if not retenus:
-        return []
-    trouves = {c["id"]: c for c in _podcasts(_annuaire("lookup", country="FR", id=",".join(map(str, retenus))))}
-    # Le style affiché est celui qui a valu la suggestion.
-    return [{**trouves[i], "styles": [[s, noms[s]], *(x for x in trouves[i]["styles"] if x[0] != s)]}
-            for i, s in retenus.items() if i in trouves]
 
 
 def _episode(item) -> dict | None:

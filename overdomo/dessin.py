@@ -15,6 +15,7 @@ from . import config
 POLICE, ICONES = "Segoe UI", "Segoe MDL2 Assets"
 SON, LAMPE, ROUAGE, TELE, MAISON = "\ue767", "\uea80", "\ue713", "\ue7f4", "\ue80f"
 REGLER, CHEVRON, CRAYON = "\ue9e9", "\ue76c", "\ue70f"
+ARTISTE, NOTE = "\ue77b", "\ue8d6"
 LECTURE, RADIO, MICRO, ETOILE, ETOILE_PLEINE, RETOUR = "\ue768", "\uec05", "\ue720", "\ue734", "\ue735", "\ue76b"
 PRISE, CLIM = "prise", "clim"  # absentes de la police : dessinées
 F = 3  # dessiné plus grand puis réduit, pour des bords lisses

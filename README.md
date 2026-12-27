@@ -39,14 +39,17 @@ Un interrupteur au milieu veut dire que l'état est inconnu : le premier clic al
 
 L'interrupteur change dès le clic, sans attendre Google. La lampe suit environ deux secondes plus tard, le temps que Google réponde ; toutes celles d'une pièce sont commandées en même temps. Si Google refuse, l'interrupteur revient en arrière et un message dit pourquoi.
 
-## Chercher, garder, découvrir
+## Radio, podcast, musique
 
-Dans **Son**, écris quelques lettres : les radios et podcasts apparaissent aussitôt, puis ceux de l'annuaire public d'Apple. Tu peux aussi écrire un style, comme « histoire », ou simplement « radio » ou « podcast ».
+Dans **Son**, choisis **Radio**, **Podcast** ou **Musique**. Chaque catégorie a sa recherche, ses favoris et ses propositions, communs à toutes les enceintes.
 
-- Un clic lance la radio, ou le dernier épisode du podcast. La flèche **›** montre ses 20 derniers épisodes. Entrée lance le premier résultat.
-- L'étoile ajoute aux favoris, communs à toutes les enceintes. Efface la recherche (Échap) pour les retrouver.
-- **Pour toi** propose des podcasts parmi les plus suivis en France dans les styles de tes favoris. Plus un style revient dans tes favoris, plus il est présent.
-- **Autre radio**, **Spotify** et **YouTube Music** demandent à Google de lancer ce que tu as écrit.
+- **Chercher** : écris quelques lettres, ou un style comme « rock » ou « histoire ». Les résultats suivent chaque lettre, et Entrée lance le premier.
+- **Garder** : l'étoile ajoute aux favoris. Efface la recherche (Échap) pour les retrouver.
+- **Découvrir** : **Pour toi** propose ce qui ressemble à tes favoris. Ce sont les radios francophones et les podcasts les plus écoutés dans les mêmes styles, et les artistes proches de ceux que tu aimes.
+
+Un clic lance la radio, le dernier épisode du podcast, l'artiste ou le titre. La flèche **›** d'un podcast montre ses 20 derniers épisodes. Pour la musique, choisis **Spotify** ou **YouTube Music** à droite du champ : OverDomo retient ton choix, et Google lance la musique sur l'enceinte.
+
+**Toutes** n'a pas de musique, car Google ne la lance que sur une enceinte à la fois.
 
 ## Ranger, renommer, changer de pièce
 
@@ -114,7 +117,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 ## Données
 
-Ce que tu écris dans la recherche est envoyé à l'annuaire public de podcasts d'Apple, ainsi que les styles de tes favoris, sans compte ni nom.
+Ce que tu écris dans la recherche, les styles de tes favoris et tes artistes favoris sont envoyés à des annuaires publics, sans compte ni nom : Radio Browser pour les radios, Apple pour les podcasts, Deezer pour la musique.
 
 Réglages, favoris, liste des appareils et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La désinstallation ne les supprime pas. Ne partage ni `token.json` ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
 

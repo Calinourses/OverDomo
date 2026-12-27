@@ -1,6 +1,6 @@
 """OverDomo : pilotage de la maison via Google Assistant et Cast."""
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 
 
 class OverDomoError(Exception):
