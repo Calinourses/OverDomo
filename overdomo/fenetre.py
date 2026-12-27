@@ -25,6 +25,7 @@ PAGES = {  # onglet : icône, sous-titre
     "Réglages": (dessin.REGLER, "Apparence, appareils et mises à jour")}
 ICONES = {ap.LUMIERE: dessin.LAMPE, ap.PRISE: dessin.PRISE, ap.CLIM: dessin.CLIM, ap.TELE: dessin.TELE}
 TOUTES = "toutes"
+LIMITE = "Google ne répond plus pour l'instant : trop de demandes en peu de temps. Réessaie plus tard."
 MINUTEURS = {"Jamais": 0, "15 min": 15, "30 min": 30, "1 heure": 60, "2 heures": 120}
 
 
@@ -80,10 +81,15 @@ class Fenetre(ctk.CTk):
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
+        self._touches = {}  # appareil : moment de sa dernière commande ; un état demandé avant ne compte plus
+        self._voulus = {}  # appareil : (numéro, allumé) demandé à Google, affiché sans attendre sa réponse
+        self._verrous = {}  # appareil : verrou, pour que deux commandes arrivent dans l'ordre
+        self._numero = self._tours = 0
         self._demandes = {}  # (réglage, lampes) : numéro du dernier choix, les précédents sont abandonnés
         self._choix = {}  # derniers réglages choisis pour une lampe ou une pièce
         self._sans_anglais = set()  # lampes dont Google ne comprend pas le nom en anglais
-        self._vue = None  # pièce (nom) ou appareil (dict) ouvert dans l'onglet
+        # Contenu de l'onglet : pièce (nom), appareil (dict), ou page à part (tuple : son nom, puis ses paramètres).
+        self._vue, self._rangement = None, False  # rangement : les tuiles se déplacent à la souris
         self._feuillet, self._place, self._redessin = 0, (3, 5), None
         self._enceinte = None  # enceinte choisie dans l'onglet Son
         self._nouveaux = None  # (phrase, comptes) si des appareils sont apparus
@@ -114,6 +120,26 @@ class Fenetre(ctk.CTk):
 
         threading.Thread(target=executer, daemon=True).start()
 
+    def _chacun(self, faire, elements):
+        """faire(élément) pour tous en même temps, hors du fil graphique ; résultats dans l'ordre."""
+        resultats, erreurs = [None] * len(elements), []
+
+        def executer(i, element):
+            try:
+                if not self._ferme.is_set():
+                    resultats[i] = faire(element)
+            except Exception as e:  # relancée dans le fil appelant, qui la montrera
+                erreurs.append(e)
+
+        fils = [threading.Thread(target=executer, args=x, daemon=True) for x in enumerate(elements)]
+        for fil in fils:
+            fil.start()
+        for fil in fils:
+            fil.join()
+        if erreurs:
+            raise erreurs[0]
+        return resultats
+
     def _boucle(self):
         while not self._resultats.empty():
             bouton, fini, resultat, erreur = self._resultats.get()
@@ -125,8 +151,10 @@ class Fenetre(ctk.CTk):
                 fini(resultat)
                 if not self._ouverte():
                     return
-        self._actualiser()
-        self.after(200, self._boucle)
+        self._tours = (self._tours + 1) % 5
+        if not self._tours:
+            self._actualiser()
+        self.after(40, self._boucle)  # court : la fenêtre réagit dès que Google répond
 
     def destroy(self):
         self._ferme.set()
@@ -195,7 +223,7 @@ class Fenetre(ctk.CTk):
         self._radios = {nom: {"nom": nom, "url": url} for nom, url in ecoute.RADIOS.items()}
         self._appareils = [{"piece": "Mes appareils", "type": ap.LUMIERE, "hors_ligne": False, **a}
                            for a in c["appareils"]]
-        self._pieces = {a["piece"] for a in self._appareils}
+        self._pieces = {ap.chez_google(a, "piece") for a in self._appareils}
         self._lignes, self._objets, self._tuiles_pieces, self._tout, self._effacement = {}, {}, {}, None, None
         self._page_enceintes = None
 
@@ -243,6 +271,7 @@ class Fenetre(ctk.CTk):
         self._onglet = onglet
         self.barre.choisir(onglet)
         self.entete.montrer(PAGES[onglet][0], onglet, PAGES[onglet][1])
+        self._rangement = False
         self._ouvrir(None)
         if onglet in ("Lumière", "Autres") and onglet not in self._lus and self.assistant.connecte():
             self._lire_etats(onglet)
@@ -258,6 +287,8 @@ class Fenetre(ctk.CTk):
                 enfant.destroy()
         if self._onglet == "Son":
             self._montrer_enceintes()
+        elif isinstance(vue, tuple):
+            getattr(self, f"_page_{vue[0]}")(*vue[1:])
         elif self._onglet == "Réglages":
             self._page_programme()
         elif isinstance(vue, dict):
@@ -276,7 +307,7 @@ class Fenetre(ctk.CTk):
 
     def _replacer(self):
         self._redessin = None
-        if self._onglet in ("Lumière", "Autres") and not isinstance(self._vue, dict):
+        if self._onglet in ("Lumière", "Autres") and not isinstance(self._vue, (dict, tuple)):
             self._ouvrir(self._vue)
 
     # --- Onglet Son ---
@@ -562,7 +593,7 @@ class Fenetre(ctk.CTk):
         if self.assistant.connecte() and not maj and not self._nouveaux:
             self.avis.configure(height=1)
         self._surveiller_minuteurs()
-        if self._page_enceintes:
+        if self._page_enceintes and self._onglet == "Son":
             self._actualiser_enceintes()
 
     def _actualiser_enceintes(self):
@@ -635,6 +666,8 @@ class Fenetre(ctk.CTk):
         """Pièces ou appareils en tuiles ; plusieurs feuillets si la fenêtre est trop petite."""
         onglet, piece = self._onglet, self._vue
         objets = [a for a in self._appareils if a["type"] in ap.ONGLETS[onglet] and piece in (None, a["piece"])]
+        if not objets and piece:  # la dernière lampe vient de changer de pièce
+            return self._ouvrir(None)
         if not objets:
             self._texte(self.page, "Aucun appareil pour l'instant. Récupère-les depuis Google Home :"
                         ).pack(fill="x", pady=(12, 8))
@@ -645,29 +678,31 @@ class Fenetre(ctk.CTk):
 
         haut = self._ligne(self.page, pady=(0, 10))
         if piece:
-            self._bouton(haut, "‹  Toutes les pièces", lambda: self._ouvrir(None), width=150).pack(side="left")
+            self._bouton(haut, "‹  Retour", lambda: self._ouvrir(None), width=100).pack(side="left")
             self._texte(haut, piece, self.t.titre, True, 18).pack(side="left", padx=16)
-        else:
+        elif not self._rangement:
             lire = self._bouton(haut, "Actualiser", width=100)
             lire.configure(command=lambda: self._lire_etats(onglet, lire))
             lire.pack(side="left")
-        if onglet == "Lumière" and len(objets) > 1:
-            def tout():
-                action = "off" if inter.allume else "on"
+        if self._rangement:
+            self._bouton(haut, "Terminé", self._organiser, True, width=100).pack(side="right")
+            aide = self._texte(haut)
+            aide.pack(side="left")
+        else:
+            if onglet == "Lumière" and len(objets) > 1:
+                inter = dessin.Interrupteur(haut, self.t, lambda: self._commander(
+                    objets, not inter.allume,
+                    None if piece else ap.phrase("toutes les lumières", "off" if inter.allume else "on")))
+                inter.pack(side="right", padx=(10, 12))
+                self._texte(haut, "Toute la pièce" if piece else "Toutes les lampes").pack(side="right")
                 if piece:
-                    self._piece(objets, action, inter)
-                else:
-                    self._google(ap.phrase("toutes les lumières", action), inter, objets, action == "on")
-
-            inter = dessin.Interrupteur(haut, self.t, tout)
-            inter.pack(side="right", padx=(10, 12))
-            self._texte(haut, "Toute la pièce" if piece else "Toutes les lampes").pack(side="right")
-            if piece:
-                ensemble = {"nom": piece, "piece": piece, "type": ap.LUMIERE, "lampes": objets}
-                self._bouton(haut, "Couleurs de la pièce", lambda: self._ouvrir(ensemble), width=160
-                             ).pack(side="right", padx=(0, 20))
-            self._tout = inter, objets
-            self._montrer_tout()
+                    ensemble = {"nom": piece, "piece": piece, "type": ap.LUMIERE, "lampes": objets}
+                    self._bouton(haut, "Couleurs de la pièce", lambda: self._ouvrir(ensemble), width=160
+                                 ).pack(side="right", padx=(0, 20))
+                self._tout = inter, objets
+                self._montrer_tout()
+            self._bouton(haut, "Organiser", self._organiser, width=100
+                         ).pack(side="right" if piece else "left", padx=8)
 
         groupes = [[a] for a in objets]
         if not piece and len(objets) > par_feuillet:
@@ -677,26 +712,303 @@ class Fenetre(ctk.CTk):
             groupes = list(pieces.values())
         feuillets = -(-len(groupes) // par_feuillet)
         self._feuillet = min(self._feuillet, feuillets - 1)
+        if self._rangement:
+            ailleurs = ", ou vers « Suivant »" if feuillets > 1 else ""
+            self._ecrire(aide, f"Glisse les tuiles pour les ranger{ailleurs}. Le crayon change le nom ou la pièce.")
+        sauts = []
         if feuillets > 1:
             bas = self._ligne(self.page, side="bottom", pady=(6, 0))
             for texte, pas, cote in (("Suivant  ›", 1, "right"), ("‹  Précédent", -1, "left")):
                 b = self._bouton(bas, texte, lambda p=pas: self._ouvrir(piece, self._feuillet + p), width=110)
                 b.configure(state="normal" if 0 <= self._feuillet + pas < feuillets else "disabled")
                 b.pack(side=cote)
+                if 0 <= self._feuillet + pas < feuillets:
+                    sauts.append((b, pas))
             milieu = self._texte(bas, f"{self._feuillet + 1} / {feuillets}", self.t.pale)
             milieu.configure(anchor="center")
             milieu.pack(fill="x", expand=True)
         grille = self._ligne(self.page)
         grille.grid_columnconfigure(tuple(range(colonnes)), weight=1, uniform="tuiles")
         debut = self._feuillet * par_feuillet
-        for i, groupe in enumerate(groupes[debut:debut + par_feuillet]):
-            tuile = self._tuile_appareil(grille, groupe[0]) if len(groupe) == 1 else self._tuile_piece(grille, groupe)
-            tuile.grid(row=i // colonnes, column=i % colonnes, sticky="ew", padx=(0, 10), pady=(0, 10))
+        visibles = groupes[debut:debut + par_feuillet]
+        tuiles = []
+
+        def placer():
+            for i, (tuile, _) in enumerate(tuiles):
+                tuile.grid(row=i // colonnes, column=i % colonnes, sticky="ew", padx=(0, 10), pady=(0, 10))
+
+        def survole(element, x, y):
+            return (0 <= x - element.winfo_rootx() < element.winfo_width()
+                    and 0 <= y - element.winfo_rooty() < element.winfo_height())
+
+        def glisser(tuile, x, y):
+            """La tuile prend la place de celle que la souris survole ; les autres se décalent."""
+            for i, (autre, _) in enumerate(tuiles):
+                if survole(autre, x, y):
+                    if autre is not tuile:
+                        tuiles.insert(i, tuiles.pop([u for u, _ in tuiles].index(tuile)))
+                        placer()
+                        self.page.update_idletasks()
+                    return
+
+        def lacher(tuile, x, y):
+            groupes[debut:debut + par_feuillet] = [groupe for _, groupe in tuiles]
+            saut = next((pas for bouton, pas in sauts if survole(bouton, x, y)), 0)
+            if saut:  # première place de la page suivante, ou dernière de la précédente
+                groupe = groupes.pop(debut + [u for u, _ in tuiles].index(tuile))
+                groupes.insert(debut + par_feuillet if saut > 0 else debut - 1, groupe)
+            self._appareils = ap.ranger(self._appareils, [a for groupe in groupes for a in groupe])
+            self._enregistrer_appareils()
+            if saut:
+                self._ouvrir(piece, self._feuillet + saut)
+
+        for groupe in visibles:
+            if self._rangement:
+                tuile = self._tuile_a_ranger(grille, groupe, glisser, lacher)
+            elif len(groupe) == 1:
+                tuile = self._tuile_appareil(grille, groupe[0])
+            else:
+                tuile = self._tuile_piece(grille, groupe)
+            tuiles.append((tuile, groupe))
+        placer()
+
+    def _organiser(self):
+        self._rangement = not self._rangement
+        self._ouvrir(self._vue, self._feuillet)
+
+    def _tuile_a_ranger(self, parent, groupe, glisser, lacher):
+        a, retour = groupe[0], self._vue
+        if len(groupe) > 1:
+            nom, detail, vue = a["piece"], f"{len(groupe)} lampes", ("nom_piece", a["piece"], retour)
+        else:
+            nom, detail, vue = a["nom"], a["piece"], ("modifier", a, retour)
+        tuile = dessin.Tuile(parent, self.t, ICONES.get(a["type"], dessin.ROUAGE), nom, detail, lambda: self._ouvrir(vue),
+                             glisser=lambda x, y: glisser(tuile, x, y), lacher=lambda x, y: lacher(tuile, x, y))
+        return tuile
+
+    # --- Noms et pièces ---
+
+    def _enregistrer_appareils(self):
+        config.enregistrer({**config.charger(), "appareils": self._appareils})
+
+    def _formulaire(self, titre, icone, retour):
+        """Page avec un bouton de retour et un panneau ; renvoie le panneau et de quoi y ajouter une ligne."""
+        self._bouton(self.page, "‹  Retour", lambda: self._ouvrir(retour), width=100).pack(anchor="w", pady=(0, 12))
+        cadre, p = self._panneau(self.page)
+        cadre.pack(fill="x")
+        haut = self._ligne(p, pady=(0, 12))
+        dessin.Medaillon(haut, self.t, icone, 60).pack(side="left", padx=(0, 16))
+        self._texte(haut, titre, gras=True, taille=20).pack(side="left")
+
+        def ligne(texte):
+            rangee = self._ligne(p, pady=8)
+            etiquette = self._texte(rangee, texte, self.t.pale, taille=14)
+            etiquette.configure(width=110)
+            etiquette.pack(side="left")
+            return rangee
+
+        return p, ligne
+
+    def _champ(self, parent, valeur, valider):
+        champ = ctk.CTkEntry(parent, height=34, corner_radius=4, border_width=1, font=(POLICE, 13), text_color=self.t.texte,
+                             fg_color=self.t.melange(self.t.bordure, 0.4), border_color=self.t.bordure)
+        champ.insert(0, valeur)
+        champ.bind("<Return>", lambda _: valider())
+        champ.pack(side="left", fill="x", expand=True)
+        return champ
+
+    def _fin_formulaire(self, p, enregistrer):
+        self._texte(p, "Google garde l'ancien nom et l'ancienne pièce tant que tu ne les changes pas aussi dans l'application "
+                    "Google Home : il ne laisse pas un programme Windows le faire. D'ici là, tes commandes continuent de "
+                    "marcher.", self.t.pale, taille=12).pack(fill="x", pady=(8, 10))
+        p.winfo_children()[-1].configure(justify="left", wraplength=700)
+        self._bouton(p, "Enregistrer", enregistrer, True, width=130).pack(anchor="e")
+
+    def _page_modifier(self, a, retour):
+        p, ligne = self._formulaire(a["nom"], ICONES.get(a["type"], dessin.ROUAGE), retour)
+        pieces = list(dict.fromkeys(x["piece"] for x in self._appareils))
+
+        def enregistrer():
+            nom, piece = (" ".join(c.get().split()) for c in (self.c_nom, self.c_piece))
+            if not nom or not piece:
+                return self.dire("Le nom et la pièce ne peuvent pas être vides.", erreur=True)
+            if any(x is not a and (x["piece"].lower(), x["nom"].lower()) == (piece.lower(), nom.lower()) for x in self._appareils):
+                return self.dire(f"Il y a déjà « {nom} » dans {piece}.", erreur=True)
+            ap.changer(a, "nom", nom)
+            ap.changer(a, "piece", piece)
+            self._enregistrer_appareils()
+            self._ouvrir(retour)
+            self._annoncer_ecarts()
+
+        self.c_nom = self._champ(ligne("Nom"), a["nom"], enregistrer)
+        self.c_piece = self._liste(ligne("Pièce"), pieces)
+        self.c_piece.set(a["piece"])
+        self.c_piece.pack(side="left", fill="x", expand=True)
+        self._bouton(ligne("Toute la pièce"), f"Renommer « {court(a['piece'], 24)} »",
+                     lambda: self._ouvrir(("nom_piece", a["piece"], retour)), width=240).pack(side="left")
+        self._fin_formulaire(p, enregistrer)
+
+    def _page_nom_piece(self, piece, retour):
+        p, ligne = self._formulaire(piece, dessin.MAISON, retour)
+
+        def enregistrer():
+            nom = " ".join(self.c_nom.get().split())
+            autres = {x["piece"].lower() for x in self._appareils if x["piece"] != piece}
+            if not nom:
+                return self.dire("Le nom ne peut pas être vide.", erreur=True)
+            if nom.lower() in autres:
+                return self.dire(f"La pièce « {nom} » existe déjà.", erreur=True)
+            for x in self._appareils:
+                if x["piece"] == piece:
+                    ap.changer(x, "piece", nom)
+            self._enregistrer_appareils()
+            self._ouvrir(nom if retour == piece else retour)
+            self._annoncer_ecarts()
+
+        self.c_nom = self._champ(ligne("Nom"), piece, enregistrer)
+        self._fin_formulaire(p, enregistrer)
+
+    def _annoncer_ecarts(self):
+        n = len(ap.ecarts(self._appareils))
+        self.dire("Enregistré." + (f" À reporter dans Google Home : {n} changement{'s' * (n > 1)} (onglet Réglages)." if n else ""))
+
+    def _page_ecarts(self):
+        p, _ = self._formulaire("À reporter dans Google Home", dessin.CRAYON, None)
+        ecarts, visibles = ap.ecarts(self._appareils), 8
+        for quoi, avant, apres in ecarts[:visibles]:
+            rangee = self._ligne(p, pady=2)
+            self._texte(rangee, court(quoi, 32), self.t.pale).pack(side="left")
+            self._texte(rangee, f"{court(avant, 28)}  →  {court(apres, 28)}", gras=True).pack(side="right")
+        if len(ecarts) > visibles:
+            self._texte(p, f"… et {len(ecarts) - visibles} autres, montrés ensuite.", self.t.pale).pack(fill="x")
+        aide = self._texte(p, "Sur ton téléphone, dans Google Home : touche l'appareil, puis Réglages, Informations sur l'appareil, "
+                           "et change le nom ou l'emplacement. Pour une pièce : Réglages de la maison, puis Appareils, groupes et "
+                           "pièces. Ensuite, clique ici sur « C'est fait ».", self.t.pale, taille=12)
+        aide.configure(justify="left", wraplength=700)
+        aide.pack(fill="x", pady=(12, 10))
+        fait = self._bouton(p, "C'est fait", principal=True, width=130)
+        fait.configure(command=lambda: self._adopter(fait))
+        fait.pack(anchor="e")
+
+    def _adopter(self, bouton):
+        """Vérifie auprès de Google les nouveaux noms avant d'abandonner les anciens."""
+        changes = [a for a in self._appareils if "nom_google" in a or "piece_google" in a]
+        renommes = [a for a in changes if "nom_google" in a]
+
+        def verifier():
+            def connu(a):
+                neuf = {"nom": a["nom"], "type": a["type"]}
+                question = ap.phrase(ap.nom_parle(neuf, {x["piece"] for x in self._appareils}), "etat")
+                return ap.reconnu(neuf, self._insister(question)) != "inconnu"
+
+            connus = self._chacun(connu, renommes)
+            if renommes and not any(connus):
+                self._verifier_silence()
+            return [a for a, oui in zip(renommes, connus) if not oui]
+
+        def fini(inconnus):
+            for a in changes:
+                if a not in inconnus:
+                    etat = self._etats.pop(self._cle(a), None)
+                    ap.adopter(a)
+                    if etat:
+                        self._etats[self._cle(a)] = etat
+            self._pieces = {ap.chez_google(a, "piece") for a in self._appareils}
+            self._enregistrer_appareils()
+            self._ouvrir(("ecarts",) if inconnus else None)
+            if inconnus:
+                self.dire("Google ne connaît pas encore : " + ", ".join(a["nom"] for a in inconnus), erreur=True)
+            else:
+                self.dire("Google et OverDomo sont d'accord.")
+
+        self.tache(verifier, bouton, fini)
+
+    # --- Commande vocale ---
+
+    def _page_vocale(self):
+        p, _ = self._formulaire("Commande vocale", dessin.SON, None)
+        haut = p.winfo_children()[0]
+        self.b_vocal = self._bouton(haut, "Vérifier", principal=True, width=130)
+        self.b_vocal.configure(command=self._verifier_vocal)
+        self.b_vocal.pack(side="right")
+        self.l_vocal = self._texte(p, couleur=self.t.pale)
+        self.l_vocal.configure(justify="left", wraplength=760)
+        self.l_vocal.pack(fill="x", pady=(0, 8))
+        self.tableau = dessin.Tableau(p, self.t, lambda i: self.dire(self._conseil_vocal(self._appareils[i])), 300)
+        self.tableau.pack(fill="x")
+        self._montrer_vocal()
+
+    def _montrer_vocal(self):
+        if self._vue != ("vocale",):
+            return
+        t = self.t
+        couleurs = {"ok": dessin.vert(t), "hors": "#f0a020", "inconnu": "#e5484d", None: t.melange(t.pale, 0.5)}
+        avis = [a.get("vocal") for a in self._appareils]
+        self.tableau.montrer([(a["nom"], couleurs[v]) for a, v in zip(self._appareils, avis)])
+        textes = [f"{avis.count(v)} {mot}" for v, mot in (
+            ("ok", "reconnus (vert)"), ("hors", "ne répondent pas (orange)"), ("inconnu", "inconnus de Google (rouge)"),
+            (None, "pas encore vérifiés (gris)")) if avis.count(v)]
+        self._ecrire(self.l_vocal, " · ".join(textes) + ".\nClique sur un nom pour savoir quoi dire à voix haute, ou quoi faire.")
+
+    def _conseil_vocal(self, a):
+        nom, avis = ap.nom_parle(a, self._pieces), a.get("vocal")
+        if avis is None:
+            return f"{a['nom']} : clique d'abord sur « Vérifier »."
+        if avis == "hors":
+            return f"Google connaît {nom}, mais l'appareil ne répond pas : vérifie son alimentation et son Wi-Fi."
+        if avis == "inconnu":
+            return (f"Google ne reconnaît pas « {nom} ». Dis « Ok Google, synchronise mes appareils », puis vérifie à nouveau. "
+                    "Sinon, donne-lui un nom plus simple dans Google Home.")
+        if sum(ap.chez_google(x, "nom").lower() == ap.chez_google(a, "nom").lower() for x in self._appareils) > 1:
+            return f"Plusieurs appareils s'appellent « {nom} » : précise la pièce, par exemple « … {nom} dans {a['piece']} »."
+        exemple = {ap.CLIM: f"règle {nom} sur 21 degrés", ap.ENCEINTE: f"joue de la musique sur {nom}"}.get(a["type"], f"allume {nom}")
+        return f"Dis : « Ok Google, {exemple} »."
+
+    def _verifier_vocal(self):
+        """Demande chaque appareil à Google, doucement : trop de questions d'un coup et il ne répond plus."""
+        a_voir = [a for a in self._appareils if not a.get("vocal")] or self._appareils
+        reseau = {(e["nom"] or "").lower() for e in self.enceintes.lister()}
+
+        def publier(a, avis):
+            self._resultats.put((None, lambda _: self._recevoir_vocal(self._cle(a), avis), None, None))
+
+        def demander(a):
+            return self.assistant.dire(ap.phrase(ap.nom_parle(a, self._pieces), "etat"))
+
+        def verifier():
+            for a in a_voir:
+                if a["type"] == ap.ENCEINTE:  # vue directement sur le réseau
+                    publier(a, "ok" if a["nom"].lower() in reseau else "hors")
+            liste = [a for a in a_voir if a["type"] != ap.ENCEINTE]
+            for i in range(0, len(liste), 3):
+                lot = liste[i:i + 3]
+                reponses = self._chacun(demander, lot)
+                if self._ferme.is_set():
+                    return
+                if not any(reponses):
+                    self._verifier_silence()
+                for a, reponse in zip(lot, reponses):
+                    reponse = reponse or demander(a)  # un silence isolé mérite une seconde question
+                    self._verifier_silence(bool(reponse))
+                    publier(a, ap.reconnu(a, reponse))
+                self._ferme.wait(1)
+
+        self.dire("Vérification… elle dure environ une minute.")
+        self.tache(verifier, self.b_vocal, lambda _: self.dire("Vérification terminée."))
+
+    def _recevoir_vocal(self, cle, avis):
+        for a in self._appareils:
+            if self._cle(a) == cle:
+                a["vocal"] = avis
+                if a["type"] != ap.ENCEINTE and avis != "inconnu":
+                    a["hors_ligne"] = avis == "hors"
+        self._enregistrer_appareils()
+        self._montrer_vocal()
 
     def _tuile_appareil(self, parent, a):
         ouvrir = None if a["type"] in (ap.PRISE, ap.AUTRE) else lambda: self._ouvrir(a)
         tuile = dessin.Tuile(parent, self.t, ICONES.get(a["type"], dessin.ROUAGE), a["nom"], a["piece"], ouvrir,
-                             lambda: self._basculer(a, tuile))
+                             lambda: self._basculer([a]))
         self._objets[self._cle(a)] = tuile
         self._montrer_etat(a)
         return tuile
@@ -705,14 +1017,13 @@ class Fenetre(ctk.CTk):
         piece = appareils[0]["piece"]
         tuile = dessin.Tuile(parent, self.t, ICONES.get(appareils[0]["type"], dessin.ROUAGE), piece, "",
                              lambda: self._ouvrir(piece),
-                             lambda: self._piece(appareils, "off" if tuile.allume else "on", tuile))
+                             lambda: self._basculer(appareils))
         self._tuiles_pieces[piece] = tuile, appareils
         self._montrer_piece(piece)
         return tuile
 
-    def _basculer(self, a, bouton):
-        allumer = not self._etats.get(self._cle(a), {}).get("allume")
-        self._google(ap.phrase(ap.nom_parle(a, self._pieces), "on" if allumer else "off"), bouton, [a], allumer)
+    def _basculer(self, appareils):
+        self._commander(appareils, not self._ensemble(appareils))
 
     def _page_appareil(self, a):
         """Réglages d'un appareil, en grand."""
@@ -727,9 +1038,10 @@ class Fenetre(ctk.CTk):
         cadre.pack(fill="x")
         haut = self._ligne(p, pady=(0, 18))
         dessin.Medaillon(haut, t, ICONES.get(a["type"], dessin.ROUAGE), 76).pack(side="left", padx=(0, 18))
-        inter = self.i_appareil = dessin.Interrupteur(haut, t, lambda: self._piece(
-            groupe, "off" if inter.allume else "on", inter) if groupe else self._basculer(a, inter), 36)
+        inter = self.i_appareil = dessin.Interrupteur(haut, t, lambda: self._basculer(groupe or [a]), 36)
         inter.pack(side="right", padx=(12, 4))
+        self._bouton(haut, "Modifier", lambda: self._ouvrir(
+            ("nom_piece", a["piece"], a["piece"]) if groupe else ("modifier", a, a)), width=100).pack(side="right")
         textes = ctk.CTkFrame(haut, fg_color="transparent")
         textes.pack(side="left", fill="x", expand=True)
         self._texte(textes, a["nom"], gras=True, taille=20).pack(fill="x")
@@ -875,17 +1187,22 @@ class Fenetre(ctk.CTk):
         self.dire("Envoi…")
 
         def executer():
-            echecs = []
-            for a in cibles:
-                if self._ferme.is_set() or self._demandes[suivi] != numero:
-                    return False
-                if self._regler_lampe(a, reglage, valeur):
-                    self._resultats.put((None, self._recevoir_etats, {
-                        self._cle(a): {"allume": True, "joignable": True}}, None))
-                else:
-                    echecs.append(a["nom"])
-            if echecs:
-                raise OverDomoError("Google n'a pas pu régler : " + ", ".join(echecs))
+            def regler(a):
+                with self._verrous.setdefault(self._cle(a), threading.Lock()):
+                    if self._demandes[suivi] != numero:
+                        return None
+                    fait = self._regler_lampe(a, reglage, valeur)
+                if fait:
+                    self._resultats.put((None, lambda _: self._confirmer([self._cle(a)], True), None, None))
+                return fait
+
+            faits = self._chacun(regler, cibles)
+            if None in faits:
+                return False
+            if not all(faits):
+                self._verifier_silence(any(faits))
+                raise OverDomoError("Google n'a pas pu régler : " + ", ".join(
+                    a["nom"] for a, fait in zip(cibles, faits) if not fait))
             return True
 
         self.tache(executer, None, lambda fait: self.dire("C'est fait.") if fait else None)
@@ -894,17 +1211,18 @@ class Fenetre(ctk.CTk):
         """Règle une lampe ; vrai si Google confirme."""
         dit = ap.nom_parle(a, self._pieces)
         if reglage != "couleur":
-            reponse = self.assistant.dire(ap.phrase(dit, reglage, valeur))
+            reponse = self._insister(ap.phrase(dit, reglage, valeur))
             return bool(reponse) and not ap.refus(reponse)
         if self._cle(a) not in self._sans_anglais:
             nom = ap.teinte_anglaise(*valeur)
-            reponse = self.assistant.dire(ap.phrase_anglaise(a, self._pieces, nom), "en-US")
+            reponse = self._insister(ap.phrase_anglaise(a, self._pieces, nom), "en-US")
             if f"to {nom}" in reponse.lower():  # Google répète la couleur comprise
                 return True
-            if not reponse:
-                self._sans_anglais.add(self._cle(a))
         nom = ap.plus_proche(*valeur, ap.TEINTES_FR)
-        return nom in self.assistant.dire(ap.phrase(dit, "couleur", nom)).lower()
+        fait = nom in self._insister(ap.phrase(dit, "couleur", nom)).lower()
+        if fait:  # Google comprend ce nom en français seulement
+            self._sans_anglais.add(self._cle(a))
+        return fait
 
     # --- Réglages du programme ---
 
@@ -913,7 +1231,7 @@ class Fenetre(ctk.CTk):
         cadre.pack(fill="x")
 
         def reglage(titre, detail):
-            ligne = self._ligne(p, pady=10)
+            ligne = self._ligne(p, pady=7)
             textes = ctk.CTkFrame(ligne, fg_color="transparent")
             textes.pack(side="left", fill="x", expand=True)
             self._texte(textes, titre, gras=True, taille=14).pack(fill="x")
@@ -929,6 +1247,12 @@ class Fenetre(ctk.CTk):
             self._bouton(ligne, "Retirer", self._retirer_decor, width=106).pack(side="right", padx=(0, 8))
         self._bouton(reglage("Mes appareils", f"{len(self._appareils)} appareils dans la liste"), "Mettre à jour la liste",
                      self._fenetre_import, width=220).pack(side="right")
+        self._bouton(reglage("Commande vocale", "Savoir quels appareils Google comprend à la voix"), "Vérifier mes appareils",
+                     lambda: self._ouvrir(("vocale",)), width=220).pack(side="right")
+        if n := len(ap.ecarts(self._appareils)):
+            self._bouton(reglage("Google Home", "Noms et pièces changés dans OverDomo seulement"),
+                         f"Voir {'le' if n == 1 else f'les {n}'} changement{'s' * (n > 1)}",
+                         lambda: self._ouvrir(("ecarts",)), width=220).pack(side="right")
         self.b_verifier = self._bouton(reglage("Mises à jour", f"OverDomo {VERSION}"), "Rechercher une mise à jour",
                                        self._verifier, width=220)
         self.b_verifier.pack(side="right")
@@ -952,11 +1276,14 @@ class Fenetre(ctk.CTk):
 
     @staticmethod
     def _cle(a):
-        return a["piece"], a["nom"]
+        """Identité d'un appareil : elle ne change pas quand on le renomme ici."""
+        return ap.chez_google(a, "piece"), ap.chez_google(a, "nom")
 
     def _resume(self, a):
-        """Allumé ou non, et ce qu'il y a à en dire."""
+        """Allumé ou non, et ce qu'il y a à en dire. Une commande en cours est montrée comme déjà faite."""
         etat = self._etats.get(self._cle(a), {})
+        if voulu := self._voulus.get(self._cle(a)):
+            return voulu[1], ""
         if etat.get("joignable") is False or (not etat and a["hors_ligne"]):
             return None, "Hors connexion"
         allume = etat.get("allume")
@@ -992,8 +1319,16 @@ class Fenetre(ctk.CTk):
     def _recevoir_etats(self, etats):
         for cle, etat in etats.items():
             self._etats[cle] = {**self._etats.get(cle, {}), **etat}
+        self._rafraichir(etats)
+
+    def _confirmer(self, cles, allume):
+        """Google a exécuté la commande."""
+        self._touches.update(dict.fromkeys(cles, time.time()))
+        self._recevoir_etats({cle: {"allume": allume, "joignable": True} for cle in cles})
+
+    def _rafraichir(self, cles):
         for a in self._appareils:
-            if self._cle(a) in etats:
+            if self._cle(a) in cles:
                 self._montrer_etat(a)
         for piece in self._tuiles_pieces:
             self._montrer_piece(piece)
@@ -1008,26 +1343,50 @@ class Fenetre(ctk.CTk):
         if bouton:
             self.dire("Lecture des états…")
 
+        debut = time.time()
+
+        def recevoir(etats):
+            self._recevoir_etats({cle: etat for cle, etat in etats.items() if self._touches.get(cle, 0) < debut})
+
         def publier(etats):
-            self._resultats.put((None, self._recevoir_etats, etats, None))
+            self._resultats.put((None, recevoir, etats, None))
+
+        def resume(genre):
+            """Une seule question pour toutes les lampes, ou toutes les prises ; renvoie les appareils sans réponse."""
+            liste = [a for a in restants if a["type"] == genre]
+            connus = ap.lire_resume(
+                self._insister(ap.RESUMES[genre]), [ap.chez_google(a, "nom") for a in liste]) if liste else {}
+            publier({self._cle(a): {"allume": connus[ap.chez_google(a, "nom")], "joignable": True}
+                     for a in liste if ap.chez_google(a, "nom") in connus})
+            return [a for a in liste if ap.chez_google(a, "nom") not in connus]
+
+        def un(a):
+            question = "etat_clim" if a["type"] == ap.CLIM else "etat"
+            reponse = self._insister(ap.phrase(ap.nom_parle(a, self._pieces), question))
+            if reponse:
+                publier({self._cle(a): ap.lire_etat(reponse)})
+            return bool(reponse)
 
         def lire():
-            a_lire = restants
-            if onglet == "Lumière":
-                connus = ap.lire_lumieres(self.assistant.dire("est-ce que la lumière est allumée ?"),
-                                          [a["nom"] for a in a_lire])
-                publier({self._cle(a): {"allume": connus[a["nom"]], "joignable": True}
-                         for a in a_lire if a["nom"] in connus})
-                a_lire = [a for a in a_lire if a["nom"] not in connus]
-            for a in a_lire:
-                if self._ferme.is_set():
-                    return
-                question = "etat_clim" if a["type"] == ap.CLIM else "etat"
-                reponse = self.assistant.dire(ap.phrase(ap.nom_parle(a, self._pieces), question))
-                if reponse:
-                    publier({self._cle(a): ap.lire_etat(reponse)})
+            autres = [a for a in restants if a["type"] not in ap.RESUMES]
+            # Les questions générales et les autres appareils partent ensemble.
+            lots = self._chacun(lambda x: resume(x) if isinstance(x, str) else un(x), [*ap.RESUMES, *autres])
+            repondu = [r for r in lots if isinstance(r, bool)]
+            restes = [a for lot in lots if isinstance(lot, list) for a in lot]
+            if len(restes) == len(restants) - len(autres) and not any(repondu):
+                self._verifier_silence()
+            self._chacun(un, restes)
 
         self.tache(lire, bouton, lambda _: bouton and self.dire("États à jour."))
+
+    def _insister(self, *demande):
+        """Pour ce qui peut être répété sans risque : Google oublie parfois de répondre à une demande."""
+        return self.assistant.dire(*demande) or self.assistant.dire(*demande)
+
+    def _verifier_silence(self, repond=False):
+        """Google se tait sans erreur quand sa limite est atteinte : une question sûre permet de le savoir."""
+        if not repond and not self.assistant.dire(ap.COMPTAGES["total"]):
+            raise OverDomoError(LIMITE)
 
     # --- Nouveaux appareils ---
 
@@ -1035,6 +1394,9 @@ class Fenetre(ctk.CTk):
         """À chaque démarrage, compare le nombre d'appareils de Google à celui déjà connu."""
         if not self._appareils or not self.assistant.connecte():
             return
+        for onglet in ("Lumière", "Autres"):  # lu d'avance : l'onglet s'ouvrira déjà à jour
+            if onglet not in self._lus:
+                self._lire_etats(onglet)
         anciens = config.charger()["comptes"]
 
         def compter(*genres):
@@ -1073,34 +1435,81 @@ class Fenetre(ctk.CTk):
     # --- Actions ---
 
     def _google(self, texte, bouton, appareils, allume=None):
-        def reussi(reponse):
+        """Réglage d'un appareil par une phrase."""
+        def executer():
+            reponse = self.assistant.dire(texte)
+            if not reponse:
+                self._verifier_silence()
+                raise OverDomoError("Google n'a pas confirmé la commande.")
             if ap.refus(reponse):
-                return self.dire(reponse, erreur=True)
-            self.dire(reponse or "Commande envoyée.")
+                raise OverDomoError(reponse)
+            return reponse
+
+        def reussi(reponse):
+            self.dire(reponse)
             if allume is not None:
-                self._recevoir_etats({self._cle(a): {"allume": allume, "joignable": True}
-                                      for a in appareils if len(appareils) == 1 or not a["hors_ligne"]})
+                self._confirmer([self._cle(a) for a in appareils], allume)
 
-        self.tache(lambda: self.assistant.dire(texte), bouton, reussi)
+        self.tache(executer, bouton, reussi)
 
-    def _piece(self, appareils, action, bouton):
-        """Une commande par lampe : un nom de pièce peut aussi être celui d'une enceinte."""
-        joignables = [a for a in appareils if not a["hors_ligne"]]
+    def _commander(self, appareils, allumer, phrase=None):
+        """Allume ou éteint. L'écran change tout de suite, et revient en arrière si Google refuse.
+
+        Une demande par appareil, toutes en même temps : un nom de pièce peut aussi être celui d'une enceinte.
+        """
+        cibles = [a for a in appareils if not a["hors_ligne"]] or appareils
+        self._numero += 1
+        numero, cles = self._numero, [self._cle(a) for a in cibles]
+        for cle in cles:
+            self._voulus[cle], self._touches[cle] = (numero, allumer), time.time()
+            self._verrous.setdefault(cle, threading.Lock())
+        self._rafraichir(cles)
+        self.dire("Envoi…")
+        action = "on" if allumer else "off"
+
+        def remplace(cle):  # un clic plus récent a changé d'avis
+            return self._voulus.get(cle, (numero,))[0] != numero
+
+        def finir(cles, fait):
+            for cle in cles:
+                if not remplace(cle):
+                    self._voulus.pop(cle, None)
+            if fait:
+                self._confirmer(cles, allumer)
+            else:
+                self._rafraichir(cles)
+
+        def envoyer(cles, texte):
+            """Vrai si Google confirme, None si la demande n'est plus d'actualité."""
+            fait = False
+            tenus = [self._verrous[cle] for cle in sorted(cles)]
+            for verrou in tenus:
+                verrou.acquire()
+            try:
+                if all(map(remplace, cles)):
+                    return None
+                reponse = self._insister(texte)
+                fait = bool(reponse) and not ap.refus(reponse)
+                return fait
+            finally:
+                for verrou in tenus:
+                    verrou.release()
+                self._resultats.put((None, lambda _: finir(cles, fait), None, None))
 
         def executer():
-            echecs = []
-            for a in joignables:
-                if self._ferme.is_set():
-                    break
-                if ap.refus(self.assistant.dire(ap.phrase(ap.nom_parle(a, self._pieces), action))):
-                    echecs.append(a["nom"])
-                else:
-                    self._resultats.put((None, self._recevoir_etats, {
-                        self._cle(a): {"allume": action == "on", "joignable": True}}, None))
-            if echecs:
-                raise OverDomoError("N'a pas répondu : " + ", ".join(echecs))
+            if phrase:
+                demandes = [(cles, phrase)]
+            else:
+                demandes = [([self._cle(a)], ap.phrase(ap.nom_parle(a, self._pieces), action)) for a in cibles]
+            faits = self._chacun(lambda d: envoyer(*d), demandes)
+            if False in faits:
+                self._verifier_silence(True in faits)
+                noms = "toutes les lampes" if phrase else ", ".join(
+                    a["nom"] for a, fait in zip(cibles, faits) if fait is False)
+                raise OverDomoError(f"Google n'a pas pu {'allumer' if allumer else 'éteindre'} : {noms}.")
+            return None not in faits
 
-        self.tache(executer, bouton, lambda _: self.dire("C'est fait."))
+        self.tache(executer, None, lambda fait: self.dire("C'est fait.") if fait else None)
 
     def _connecter(self):
         def reussi(_):
@@ -1137,6 +1546,7 @@ class Fenetre(ctk.CTk):
         fenetre.destroy()
         try:
             appareils = ap.lire_page(Path(chemin).read_text(encoding="utf-8", errors="replace"))
+            appareils = ap.reprendre(self._appareils, appareils)
             config.enregistrer({**config.charger(), "appareils": appareils, "comptes": {}})
         except OSError as e:
             return self.dire(f"Fichier illisible : {e}", erreur=True)

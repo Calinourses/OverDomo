@@ -3,6 +3,7 @@
 import math
 import colorsys
 import tkinter
+from bisect import bisect
 from functools import lru_cache
 from tkinter import font as polices
 
@@ -13,7 +14,7 @@ from . import config
 
 POLICE, ICONES = "Segoe UI", "Segoe MDL2 Assets"
 SON, LAMPE, ROUAGE, TELE, MAISON = "\ue767", "\uea80", "\ue713", "\ue7f4", "\ue80f"
-REGLER, CHEVRON = "\ue9e9", "\ue76c"
+REGLER, CHEVRON, CRAYON = "\ue9e9", "\ue76c", "\ue70f"
 PRISE, CLIM = "prise", "clim"  # absentes de la police : dessinées
 F = 3  # dessiné plus grand puis réduit, pour des bords lisses
 
@@ -69,7 +70,7 @@ def _attenuer(masque, part):
     return masque.point(lambda v: int(v * part))
 
 
-@lru_cache(256)
+@lru_cache(4)
 def _coins(taille):
     """Clair dans deux coins opposés, sombre entre les deux."""
     n = 48
@@ -78,7 +79,7 @@ def _coins(taille):
     return m.resize(taille)
 
 
-@lru_cache(512)
+@lru_cache(160)
 def image_bouton(w, h, fond, haut, bas, bord):
     taille = w * F, h * F
     image = Image.new("RGB", taille, rvb(fond))
@@ -98,7 +99,7 @@ def _medaillon(image, cx, cy, r, theme, vif):
               outline=rvb(theme.melange(theme.titre, 0.35)), width=max(1, r // 28))
 
 
-@lru_cache(256)
+@lru_cache(24)
 def image_tuile(w, h, s, theme, fond, vif, survol):
     k = 2
     taille = w * k, h * k
@@ -121,7 +122,7 @@ def image_tuile(w, h, s, theme, fond, vif, survol):
 
 @lru_cache(32)
 def image_interrupteur(w, h, theme, etat, fond):
-    """etat : True, False, ou None s'il est inconnu ou en cours d'envoi."""
+    """etat : True, False, ou None s'il est inconnu."""
     image = Image.new("RGB", (w * F, h * F), rvb(fond))
     d = ImageDraw.Draw(image)
     teinte = vert(theme) if etat else theme.pale
@@ -245,9 +246,9 @@ def dessiner_icone(toile, x, y, taille, icone, couleur, etiquette="dessin"):
 
 def dessiner_voyant(toile, droite, y, s, theme, texte, couleur, fond):
     """Pastille « ● ON », alignée à droite ; renvoie sa largeur."""
-    police = polices.Font(root=toile, family=POLICE, size=-round(11 * s), weight="bold")
+    fonte = police(toile, 11 * s, True)
     h = round(24 * s)
-    w = police.measure(texte) + round(34 * s)
+    w = fonte.measure(texte) + round(34 * s)
     x = droite - w
     image = Image.new("RGB", (w * F, h * F), rvb(fond))
     ImageDraw.Draw(image).rounded_rectangle((F, F, (w - 1) * F, (h - 1) * F), h * F // 2, fill=rvb(theme.fond),
@@ -257,15 +258,25 @@ def dessiner_voyant(toile, droite, y, s, theme, texte, couleur, fond):
     ImageDraw.Draw(image).ellipse((cx - r, cy - r, cx + r, cy + r), fill=rvb(couleur))
     toile.image_voyant = ImageTk.PhotoImage(image.resize((w, h), Image.Resampling.LANCZOS), master=toile)
     toile.create_image(x, y, image=toile.image_voyant, anchor="nw", tags="dessin")
-    toile.create_text(x + round(23 * s), y + h // 2, text=texte, anchor="w", font=police,
+    toile.create_text(x + round(23 * s), y + h // 2, text=texte, anchor="w", font=fonte,
                       fill=couleur if couleur != theme.pale else theme.pale, tags="dessin")
     return w
 
 
-def raccourcir(texte, police, largeur):
-    if police.measure(texte) <= largeur:
+def police(element, taille, gras=False):
+    """Police de Tk, créée une seule fois par fenêtre."""
+    racine = element._root()
+    connues = racine.__dict__.setdefault("_polices", {})
+    cle = round(taille), gras
+    if cle not in connues:
+        connues[cle] = polices.Font(root=racine, family=POLICE, size=-cle[0], weight="bold" if gras else "normal")
+    return connues[cle]
+
+
+def raccourcir(texte, fonte, largeur):
+    if fonte.measure(texte) <= largeur:
         return texte
-    while texte and police.measure(texte + "…") > largeur:
+    while texte and fonte.measure(texte + "…") > largeur:
         texte = texte[:-1]
     return texte.rstrip() + "…"
 
@@ -280,7 +291,7 @@ class Bouton(tkinter.Canvas):
         self._survol, self._mini = False, width
         super().__init__(parent, highlightthickness=0, bd=0, bg=couleur_de(parent), cursor="hand2")
         self._s = echelle(parent)
-        self._police = polices.Font(root=self, family=POLICE, size=-round(13 * self._s), weight="bold" if principal else "normal")
+        self._police = police(self, 13 * self._s, principal)
         self._h = round(height * self._s)
         self._peindre()
         self.bind("<Enter>", lambda _: self._survoler(True), add="+")
@@ -361,11 +372,11 @@ class _Toile(tkinter.Canvas):
 
 
 class Interrupteur(tkinter.Canvas):
-    """Interrupteur seul ; se bloque comme un bouton pendant l'envoi."""
+    """Interrupteur seul."""
 
     def __init__(self, parent, theme, command, hauteur=30):
         s = echelle(parent)
-        self._theme, self._command, self.allume, self._occupe = theme, command, None, False
+        self._theme, self.invoke, self.allume = theme, command, None
         self._dim = round(hauteur * 1.8 * s), round(hauteur * s)
         super().__init__(parent, highlightthickness=0, bd=0, bg=couleur_de(parent), cursor="hand2",
                          width=self._dim[0], height=self._dim[1])
@@ -375,28 +386,14 @@ class Interrupteur(tkinter.Canvas):
 
     def _peindre(self):
         self._image = ImageTk.PhotoImage(image_interrupteur(
-            *self._dim, self._theme, None if self._occupe else self.allume, super().cget("bg")), master=self)
+            *self._dim, self._theme, self.allume, self.cget("bg")), master=self)
         self.delete("all")
         self.create_image(0, 0, image=self._image, anchor="nw")
-
-    def configure(self, **options):
-        if "state" in options:
-            self._occupe = options.pop("state") == "disabled"
-            self._peindre()
-        if options:
-            super().configure(**options)
-
-    def cget(self, cle):
-        return ("disabled" if self._occupe else "normal") if cle == "state" else super().cget(cle)
 
     def montrer(self, allume):
         if allume != self.allume:
             self.allume = allume
             self._peindre()
-
-    def invoke(self):
-        if not self._occupe:
-            self._command()
 
 
 @lru_cache(4)
@@ -475,30 +472,29 @@ def hexa(teinte, force):
 class Tuile(_Toile):
     """Appareil, pièce ou enceinte : sa flèche l'ouvre, son interrupteur l'allume ou l'éteint.
 
-    Sans interrupteur (enceintes), toute la tuile ouvre.
+    Sans interrupteur (enceintes), toute la tuile ouvre. Avec glisser(x, y) et lacher(x, y), elle se déplace à la
+    souris et un crayon remplace la flèche.
     """
 
     HAUTEUR = 80
 
-    def __init__(self, parent, theme, icone, nom, detail="", ouvrir=None, basculer=None):
+    def __init__(self, parent, theme, icone, nom, detail="", ouvrir=None, basculer=None, glisser=None, lacher=None):
         super().__init__(parent, theme, self.HAUTEUR, 200)
         self.icone, self.nom, self.detail = icone, nom, detail
-        self.ouvrir, self.basculer = ouvrir, basculer
+        self.ouvrir, self.basculer, self.glisser = ouvrir, basculer, glisser
+        self._lacher, self._prise = lacher, False
         self.allume, self.choisie = None, False
-        self._occupee, self._survol = False, None
+        self._survol = None
         self.bind("<Motion>", lambda e: self._survoler(self._zone(e.x, e.y)))
         self.bind("<Leave>", lambda _: self._survoler(None))
         self.bind("<ButtonRelease-1>", self._clic)
+        if glisser:
+            self.bind("<Button-1>", self._saisir)
+            self.bind("<B1-Motion>", lambda e: self._prise and glisser(e.x_root, e.y_root))
 
-    def configure(self, **options):
-        if "state" in options:  # comme un bouton : bloquée pendant l'envoi d'une commande
-            self._occupee = options.pop("state") == "disabled"
-            self.peindre()
-        if options:
-            super().configure(**options)
-
-    def cget(self, cle):
-        return ("disabled" if self._occupee else "normal") if cle == "state" else super().cget(cle)
+    def _saisir(self, e):
+        self._prise = self._zone(e.x, e.y) == "glisser"
+        self.montrer(choisie=self._prise)
 
     def montrer(self, **valeurs):
         if any(getattr(self, k) != v for k, v in valeurs.items()):
@@ -506,15 +502,13 @@ class Tuile(_Toile):
                 setattr(self, k, v)
             self.peindre()
 
-    def invoke(self):
-        if self.basculer and not self._occupee:
-            self.basculer()
-
     def _zone(self, x, y):
         """Ce que fait un clic à cet endroit : "ouvrir", "basculer" ou rien."""
         w = self.winfo_width()
         if not (0 <= x < w and 0 <= y < self.winfo_height()):
             return None
+        if self.glisser:
+            return "ouvrir" if x >= w - 44 * self.s else "glisser"
         if not self.basculer:
             return "ouvrir" if self.ouvrir else None
         if x >= w - 44 * self.s:
@@ -524,13 +518,17 @@ class Tuile(_Toile):
     def _survoler(self, zone):
         if zone != self._survol:
             self._survol = zone
-            super().configure(cursor="hand2" if zone else "")
+            self.configure(cursor={"glisser": "fleur", None: ""}.get(zone, "hand2"))
             self.peindre()
 
     def _clic(self, e):
+        if self._prise:
+            self._prise = False
+            self.montrer(choisie=False)
+            return self._lacher(e.x_root, e.y_root)
         zone = self._zone(e.x, e.y)
         if zone == "basculer":
-            self.invoke()
+            self.basculer()
         elif zone == "ouvrir":
             self.ouvrir()
 
@@ -539,33 +537,78 @@ class Tuile(_Toile):
         self.fond(image_tuile(w, h, s, t, self.cget("bg"), bool(self.allume or self.choisie), bool(self._survol or self.choisie)))
         dessiner_icone(self, 38 * s, h / 2, 20 * s, self.icone, t.titre)
         droite = w - 14 * s
-        if self.basculer:
+        if self.basculer or self.glisser:
             if self.ouvrir:
                 x = w - 44 * s
                 self.create_line(x, h * 0.24, x, h * 0.76, fill=t.melange(t.titre, 0.4), tags="dessin")
-                dessiner_icone(self, w - 23 * s, h / 2, 18 * s, CHEVRON, t.texte if self._survol == "ouvrir" else t.titre)
+                dessiner_icone(self, w - 23 * s, h / 2, 18 * s, CRAYON if self.glisser else CHEVRON, t.texte if self._survol == "ouvrir" else t.titre)
             droite = w - 50 * s  # réservé même sans flèche : les interrupteurs restent alignés
         if self.basculer:
             lw, lh = round(40 * s), round(22 * s)
             self._inter = ImageTk.PhotoImage(
-                image_interrupteur(lw, lh, t, None if self._occupee else self.allume, t.panneau), master=self)
+                image_interrupteur(lw, lh, t, self.allume, t.panneau), master=self)
             self.create_image(droite, h / 2, image=self._inter, anchor="e", tags="dessin")
             droite -= lw + 6 * s
         x = 72 * s
-        gras = polices.Font(root=self, family=POLICE, size=-round(14 * s), weight="bold")
-        petit = polices.Font(root=self, family=POLICE, size=-round(12 * s))
+        gras, petit = police(self, 14 * s, True), police(self, 12 * s)
         lignes, mots = [self.nom], self.nom.split()
         if gras.measure(self.nom) > droite - x and len(mots) > 1:  # un long nom passe sur deux lignes
             n = next((n for n in range(len(mots) - 1, 0, -1) if gras.measure(" ".join(mots[:n])) <= droite - x), 1)
             lignes = [" ".join(mots[:n]), " ".join(mots[n:])]
             if max(map(gras.measure, lignes)) > droite - x:
-                gras.configure(size=-round(12 * s))
+                gras = police(self, 12 * s, True)
         haut = h / 2 - 10 * s * len(lignes)
         for i, ligne in enumerate(lignes):
             self.create_text(x, haut + 19 * s * i, text=raccourcir(ligne, gras, droite - x), anchor="w", font=gras,
                              fill=t.texte, tags="dessin")
         self.create_text(x, haut + 19 * s * len(lignes) + 2 * s, text=raccourcir(self.detail, petit, droite - x), anchor="w", font=petit,
                          fill=t.pale, tags="dessin")
+
+
+class Tableau(_Toile):
+    """Liste compacte en colonnes : un point de couleur et un nom, cliquables."""
+
+    def __init__(self, parent, theme, cliquer, hauteur=300):
+        super().__init__(parent, theme, hauteur)
+        self.lignes, self._cliquer = [], cliquer  # lignes : (texte, couleur)
+        self.configure(cursor="hand2")
+        self.bind("<ButtonRelease-1>", self._clic)
+
+    def montrer(self, lignes):
+        if lignes != self.lignes:
+            self.lignes = lignes
+            self.peindre()
+
+    def _grille(self):
+        w, h = self._taille
+        rangees = max(1, int(h // (26 * self.s)))
+        colonnes = max(3, -(-len(self.lignes) // rangees))
+        rangees = max(1, -(-len(self.lignes) // colonnes))
+        # Chaque colonne prend la largeur de son nom le plus long ; le reste est partagé.
+        for taille in (13, 12, 11, 10):
+            fonte = police(self, taille * self.s)
+            largeurs = [max((fonte.measure(texte) for texte, _ in self.lignes[i * rangees:(i + 1) * rangees]), default=0)
+                        + 32 * self.s for i in range(colonnes)]
+            if (reste := w - sum(largeurs)) >= 0:
+                break
+        bords = [0]
+        for largeur in largeurs:
+            bords.append(bords[-1] + largeur + reste / colonnes)
+        return rangees, bords, min(26 * self.s, h / rangees), fonte
+
+    def _clic(self, e):
+        rangees, bords, hauteur, _ = self._grille()
+        i = (bisect(bords, e.x) - 1) * rangees + int(e.y // hauteur)
+        if 0 <= e.y < rangees * hauteur and 0 <= i < len(self.lignes):
+            self._cliquer(i)
+
+    def dessiner(self, w, h):
+        s, (rangees, bords, hauteur, fonte) = self.s, self._grille()
+        for i, (texte, couleur) in enumerate(self.lignes):
+            x, fin, y = *bords[i // rangees:i // rangees + 2], (i % rangees + 0.5) * hauteur
+            self.create_oval(x + 3 * s, y - 4 * s, x + 11 * s, y + 4 * s, fill=couleur, outline="", tags="dessin")
+            self.create_text(x + 20 * s, y, text=raccourcir(texte, fonte, fin - x - 24 * s), anchor="w", font=fonte,
+                             fill=self.theme.texte, tags="dessin")
 
 
 class Medaillon(tkinter.Canvas):
@@ -648,7 +691,7 @@ class Barre(_Toile):
         t, s = self.theme, self.s
         self.fond(image_barre(w, h, round((128 + 50 * len(self._onglets) + 10) * s), t))
         dessiner_icone(self, w / 2, 42 * s, 42 * s, MAISON, t.titre)
-        gras = polices.Font(root=self, family=POLICE, size=-round(23 * s), weight="bold")
+        gras = police(self, 23 * s, True)
         debut = (w - gras.measure("OverDomo")) / 2
         self.create_text(debut, 86 * s, text="Over", anchor="w", font=gras, fill=t.texte, tags="dessin")
         self.create_text(debut + gras.measure("Over"), 86 * s, text="Domo", anchor="w", font=gras, fill=t.titre, tags="dessin")

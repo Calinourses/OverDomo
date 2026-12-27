@@ -33,9 +33,26 @@ Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suiv
 - **Son** : choisis une enceinte en haut, puis règle le volume, la lecture, l'arrêt automatique, et lance une radio, un podcast ou une musique. **Toutes** lance la même radio partout ou arrête tout.
 - **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce, et celui du haut toutes les lampes : il éteint tout si au moins une est allumée ; la flèche **›** montre ses lampes, et la flèche d'une lampe ouvre sa roue des couleurs, sa luminosité et son blanc. **Couleurs de la pièce** règle toutes les lampes allumées à la fois. Google n'accepte que des noms de couleurs : OverDomo envoie la teinte la plus proche parmi 36, ou parmi 8 si Google ne comprend pas le nom de la lampe en anglais.
 - **Autres** : climatiseurs, télévisions et prises. La flèche **›** ouvre les réglages d'un climatiseur ou d'une télévision.
-- **Réglages** : thème, image du menu, liste des appareils et mises à jour.
+- **Réglages** : thème, image du menu, liste des appareils, vérification vocale et mises à jour.
 
 Un interrupteur au milieu veut dire que l'état est inconnu : le premier clic allume.
+
+L'interrupteur change dès le clic, sans attendre Google. La lampe suit environ deux secondes plus tard, le temps que Google réponde ; toutes celles d'une pièce sont commandées en même temps. Si Google refuse, l'interrupteur revient en arrière et un message dit pourquoi.
+
+## Ranger, renommer, changer de pièce
+
+Dans **Lumière**, **Autres** ou une pièce, clique sur **Organiser** :
+
+- glisse une tuile pour la ranger, ou dépose-la sur **Suivant** pour l'envoyer à la page suivante ;
+- le crayon change le nom ou la pièce. Pour créer une pièce, écris simplement son nom.
+
+Google ne laisse pas un programme Windows renommer ou déplacer un appareil : cela n'est possible que dans l'application Google Home. OverDomo garde donc ton changement de son côté et continue d'employer l'ancien nom avec Google, pour que tes commandes marchent toujours. **Réglages**, puis **Google Home** liste ce qu'il reste à changer sur ton téléphone. Une fois que c'est fait, **C'est fait** vérifie que Google connaît les nouveaux noms.
+
+Les enceintes gardent le nom donné dans Google Home.
+
+## Vérifier la commande vocale
+
+**Réglages**, puis **Vérifier mes appareils** demande à Google s'il reconnaît chaque appareil, sans rien allumer. Compte environ une minute. Clique ensuite sur un nom pour savoir quoi dire à voix haute, ou quoi faire s'il n'est pas reconnu.
 
 ## Décor du menu
 
@@ -47,7 +64,7 @@ Pour mettre ton image à la place du réacteur : **Réglages**, puis **Image du 
 
 ## Récupérer ses appareils
 
-À refaire seulement quand tu ajoutes ou renommes un appareil. Clique sur **Mettre à jour la liste** dans **Réglages**, puis :
+À refaire seulement quand tu ajoutes un appareil. L'ordre, les noms et les pièces choisis dans OverDomo sont gardés. Clique sur **Mettre à jour la liste** dans **Réglages**, puis :
 
 1. Ouvre Google Home sur le Web et choisis **Appareils**.
 2. Déplie chaque groupe avec sa petite flèche.
@@ -78,7 +95,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 ## Limites
 
-- Les états sont lus à l'ouverture d'un onglet et avec **Actualiser**, pas en continu : Google limite le nombre de demandes par jour.
+- Les états sont lus au démarrage et avec **Actualiser**, pas en continu : Google limite le nombre de demandes par jour. Au-delà, il cesse de répondre un moment, et OverDomo le signale.
 - Google ne dit pas quelles lampes gèrent l'intensité ou la couleur : les réglages sont proposés pour toutes.
 - Alarmes, égaliseur, Bluetooth et Ne pas déranger des enceintes restent réservés à l'application Google Home.
 - Sans abonnement Premium, Spotify et YouTube Music jouent une station dans le style du titre ou de l'artiste demandé, pas forcément le titre exact. Le service doit être associé dans l'application Google Home.

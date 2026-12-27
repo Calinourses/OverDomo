@@ -1,6 +1,7 @@
 import argparse
 import ctypes
 import sys
+import threading
 import time
 
 from . import OverDomoError, config
@@ -36,6 +37,7 @@ def ouvrir(assistant: Assistant) -> None:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(IDENTITE)
     from .fenetre import Fenetre
 
+    threading.Thread(target=assistant.prechauffer, daemon=True).start()
     enceintes, maj = Enceintes(), MisesAJour()
     fenetre = Fenetre(assistant, enceintes, maj)
     enceintes.demarrer()
@@ -45,6 +47,7 @@ def ouvrir(assistant: Assistant) -> None:
     finally:
         maj.arreter()
         enceintes.arreter()
+        assistant.fermer()
 
 
 def main() -> None:
@@ -65,7 +68,7 @@ def main() -> None:
         assistant.connecter()
         print("Google est connecté.")
     elif args.commande == "dire":
-        print(assistant.dire(" ".join(args.texte)) or "Commande envoyée (Google n'a pas renvoyé de texte).")
+        print(assistant.dire(" ".join(args.texte)) or "Google n'a pas répondu : rien ne confirme la commande.")
     elif args.commande == "enceintes":
         enceintes = Enceintes()
         enceintes.demarrer()

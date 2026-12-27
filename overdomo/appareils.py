@@ -99,9 +99,84 @@ def lire_page(html: str) -> list[dict]:
     return list(uniques.values())
 
 
+# --- Noms, pièces et ordre choisis dans OverDomo ---
+# Google ne laisse pas un programme Windows renommer ou déplacer un appareil. OverDomo garde donc le nom et
+# la pièce que Google connaît (« nom_google », « piece_google ») tant que le changement n'y est pas fait aussi.
+
+def chez_google(appareil: dict, champ: str) -> str:
+    return appareil.get(f"{champ}_google", appareil[champ])
+
+
+def changer(appareil: dict, champ: str, valeur: str) -> None:
+    google = chez_google(appareil, champ)
+    appareil[champ] = valeur
+    if valeur == google:
+        appareil.pop(f"{champ}_google", None)
+    else:
+        appareil[f"{champ}_google"] = google
+
+
+def adopter(appareil: dict) -> None:
+    """Le changement est fait chez Google aussi."""
+    appareil.pop("nom_google", None)
+    appareil.pop("piece_google", None)
+
+
+def ecarts(appareils: list[dict]) -> list[tuple[str, str, str]]:
+    """Changements que Google ne connaît pas encore : (quoi, avant, après)."""
+    pieces = {}
+    for a in appareils:
+        pieces.setdefault(chez_google(a, "piece"), set()).add(a["piece"])
+    nouvelles = [next(iter(p)) for p in pieces.values() if len(p) == 1]
+    renommees = {avant: p for avant, (p, *autres) in pieces.items()
+                 if not autres and p not in pieces and nouvelles.count(p) == 1}
+    liste = [("Pièce", avant, apres) for avant, apres in renommees.items()]
+    for a in appareils:
+        if "nom_google" in a:
+            liste.append(("Nom", a["nom_google"], a["nom"]))
+        if a.get("piece_google", None) not in (None, *renommees):
+            liste.append((f"Pièce de {chez_google(a, 'nom')}", a["piece_google"], a["piece"]))
+    return liste
+
+
+def reprendre(anciens: list[dict], nouveaux: list[dict]) -> list[dict]:
+    """Nouvelle liste de Google, avec l'ordre, les noms et les pièces déjà choisis ici."""
+    connus = {}
+    for i, a in enumerate(anciens):
+        # Le changement a pu être reporté chez Google en partie seulement.
+        for piece in (a["piece"], chez_google(a, "piece")):
+            for nom in (a["nom"], chez_google(a, "nom")):
+                connus[piece, nom] = i
+    for i, a in enumerate(anciens):  # la correspondance exacte l'emporte
+        connus[chez_google(a, "piece"), chez_google(a, "nom")] = i
+    rang = {}
+    for a in nouveaux:
+        i = connus.get((a["piece"], a["nom"]))
+        rang[id(a)] = len(anciens) if i is None else i
+        if i is not None:
+            changer(a, "nom", anciens[i]["nom"])
+            changer(a, "piece", anciens[i]["piece"])
+            if anciens[i].get("vocal") == "ok":
+                a["vocal"] = "ok"
+    return sorted(nouveaux, key=lambda a: rang[id(a)])
+
+
+def ranger(appareils: list[dict], ordre: list[dict]) -> list[dict]:
+    """Met les appareils de `ordre` dans cet ordre, sans déplacer les autres."""
+    suite, concernes = iter(ordre), {id(a) for a in ordre}
+    return [next(suite) if id(a) in concernes else a for a in appareils]
+
+
+def reconnu(appareil: dict, reponse: str) -> str:
+    """Ce que montre la réponse à « est-ce que … est allumé ? » : ok, hors (ne répond pas) ou inconnu."""
+    if chez_google(appareil, "nom").lower() not in reponse.lower():
+        return "inconnu"
+    return "hors" if refus(reponse) else "ok"
+
+
 def nom_parle(appareil: dict, pieces: set[str]) -> str:
     """Nom à dire à Google, sans confusion possible avec une pièce."""
-    nom = appareil["nom"]
+    nom = chez_google(appareil, "nom")
     if appareil["type"] == LUMIERE and nom.lower() in {p.lower() for p in pieces}:
         return f"la lumière {nom}"
     return nom
@@ -150,7 +225,7 @@ def teinte_anglaise(teinte: float, force: float) -> str:
 
 
 def phrase_anglaise(appareil: dict, pieces: set[str], couleur: str) -> str:
-    nom = appareil["nom"]
+    nom = chez_google(appareil, "nom")
     if nom_parle(appareil, pieces) != nom:
         nom = f"the {nom} light"
     return f"set {nom} to {couleur}"
@@ -179,15 +254,16 @@ def lire_etat(reponse: str) -> dict:
     return etat
 
 
-def lire_lumieres(reponse: str, noms: list[str]) -> dict[str, bool]:
+def lire_resume(reponse: str, noms: list[str]) -> dict[str, bool]:
     """États déduits du résumé de Google, comme « A et B sont allumés. Et 22 lumières sont éteintes »."""
-    etats, compte_allume, compte_eteint = {}, False, False
+    etats, compte_allume, compte_eteint = {}, 0, 0  # nombre d'appareils comptés sans être nommés
     for partie in re.split(r"\.\s+|\.$", reponse.lower()):
         allume, eteint = "allumé" in partie, "étein" in partie
         if allume == eteint:
             continue
-        if re.search(r"\d+ lumières?", partie):
-            compte_allume, compte_eteint = compte_allume or allume, compte_eteint or eteint
+        if compte := re.search(r"(\d+) (?:lumières?|prises?)", partie):
+            compte_allume += allume * int(compte[1])
+            compte_eteint += eteint * int(compte[1])
         for nom in sorted(noms, key=len, reverse=True):
             motif = rf"(?<!\w){re.escape(nom.lower())}(?!\w)"
             if re.search(motif, partie):
@@ -195,14 +271,16 @@ def lire_lumieres(reponse: str, noms: list[str]) -> dict[str, bool]:
                 partie = re.sub(motif, " ", partie)
     if compte_eteint and not compte_allume:
         etats = {nom: etats.get(nom, False) for nom in noms}
+    elif compte_allume and compte_allume + len(etats) == len(noms):  # sinon, on ne sait pas lesquels
+        etats = {nom: etats.get(nom, True) for nom in noms}
     return etats
 
 
 # Google ne donne pas la liste des appareils, mais il les compte.
+RESUMES = {LUMIERE: "est-ce que la lumière est allumée ?", PRISE: "est-ce que la prise est allumée ?"}
 COMPTAGES = {
     "total": "est-ce que l'appareil est allumé ?",
-    LUMIERE: "est-ce que la lumière est allumée ?",
-    PRISE: "est-ce que la prise est allumée ?",
+    **RESUMES,
     CLIM: "est-ce que la climatisation est allumée ?"}
 _GENRES = {LUMIERE: ("lampe", "lampes"), PRISE: ("prise", "prises"), CLIM: ("climatiseur", "climatiseurs")}
 

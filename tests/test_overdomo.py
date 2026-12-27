@@ -6,7 +6,9 @@ import os
 import tempfile
 import math
 import colorsys
+import threading
 import time
+import traceback
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -15,6 +17,7 @@ from unittest.mock import MagicMock, patch
 os.environ["OVERDOMO_HOME"] = tempfile.mkdtemp()
 
 import customtkinter as ctk
+import grpc
 from PIL import Image
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from google.auth.exceptions import RefreshError
@@ -42,23 +45,53 @@ class TestAssistant(unittest.TestCase):
         a = Assistant("fr-FR")
         config.ecrire(a._jeton, json.dumps({"client_id": "x", "client_secret": "x", "refresh_token": "x"}))
         self.addCleanup(a._jeton.unlink, missing_ok=True)
-        cible = "overdomo.assistant.Credentials.refresh"
+        cible = "google.oauth2.credentials.Credentials.refresh"
         with patch(cible, side_effect=RefreshError("panne", retryable=True)), self.assertRaisesRegex(OverDomoError, "Réessaie"):
             a.dire("allume")
         self.assertTrue(a.connecte())
         with patch(cible, side_effect=RefreshError("invalid_grant")), self.assertRaisesRegex(OverDomoError, "expiré"):
             a.dire("allume")
         self.assertFalse(a.connecte())
-        with patch.object(config, "secret_client"), patch("overdomo.assistant.InstalledAppFlow") as flux:
+        with patch.object(config, "secret_client"), patch("google_auth_oauthlib.flow.InstalledAppFlow") as flux:
             flux.from_client_secrets_file.return_value.run_local_server.return_value.to_json.return_value = "{}"
             a.connecter()
         self.assertTrue(a.connecte())
 
-    def test_envoi_en_francais_et_repli_html(self):
-        with patch.object(Assistant, "_identifiants"), patch("overdomo.assistant.TextAssistant") as T:
-            T.return_value.__enter__.return_value.assist.return_value = ("", b"<p>Fait</p>", b"")
-            self.assertEqual(Assistant("fr-FR").dire(" allume "), "Fait")
+    def test_envoi_et_repli_html(self):
+        with patch.object(Assistant, "_identifiants"), patch("gassist_text.TextAssistant") as T:
+            T.return_value.assist.return_value = ("", b"<p>Fait</p> <p>Essayer de dire</p> <p>Autre</p>", b"")
+            a = Assistant("fr-FR")
+            self.assertEqual([a.dire(" allume "), a.dire("allume")], ["Fait", "Fait"])
+            self.assertEqual(T.call_count, 1)  # la connexion resert
             self.assertEqual(T.call_args.kwargs["language_code"], "fr-FR")
+            a.dire("x", "en-US")
+            self.assertEqual(T.call_args.kwargs["language_code"], "en-US")
+            a.fermer()
+            self.assertEqual(T.return_value.close.call_count, 2)
+
+    def test_connexion_trop_vieille(self):
+        with patch.object(Assistant, "_identifiants"), patch("gassist_text.TextAssistant") as T:
+            T.return_value.assist.return_value = ("ok", None, b"")
+            a = Assistant("fr-FR")
+            a.dire("a")
+            with patch("overdomo.assistant.time.time", return_value=time.time() + 600):
+                a.dire("b")
+            self.assertEqual(T.call_count, 2)
+
+    def test_connexion_perdue_pendant_une_veille(self):
+        class Coupure(grpc.RpcError):
+            def code(self):
+                return grpc.StatusCode.UNAVAILABLE
+
+            def details(self):
+                return "coupée"
+
+        with patch.object(Assistant, "_identifiants"), patch("gassist_text.TextAssistant") as T:
+            a = Assistant("fr-FR")
+            T.return_value.assist.side_effect = [("ok", None, b""), Coupure(), ("ok", None, b""), Coupure(), Coupure()]
+            self.assertEqual([a.dire("a"), a.dire("b")], ["ok", "ok"])
+            with self.assertRaisesRegex(OverDomoError, "coupée"):  # une connexion neuve échoue aussi : on le dit
+                a.dire("c")
 
 
 def tuile(icone, nom, etat="Éteinte"):
@@ -83,6 +116,40 @@ class TestAppareils(unittest.TestCase):
             ap.lire_page(PAGE.replace("arrow_up", "arrow_down"))
         with self.assertRaisesRegex(OverDomoError, "Aucun"):
             ap.lire_page("<p>rien</p>")
+
+    def test_changements_a_reporter(self):
+        l = ap.lire_page(PAGE)
+        bureau, divan, lit = l[1], l[2], l[3]
+        ap.changer(divan, "nom", "Canapé")
+        for a in l:
+            if a["piece"] == "Bureau":
+                ap.changer(a, "piece", "Atelier")
+        ap.changer(lit, "piece", "Chambre")
+        self.assertEqual(ap.ecarts(l), [("Pièce", "Bureau", "Atelier"), ("Nom", "Divan", "Canapé"),
+                                        ("Pièce de lit", "Salon", "Chambre")])
+        # Google reçoit toujours les noms qu'il connaît.
+        self.assertEqual((ap.nom_parle(divan, {"Bureau", "Salon"}), ap.nom_parle(bureau, {"Bureau"})), ("Divan", "la lumière Bureau"))
+        # Nouvel import, avant puis après avoir changé le nom chez Google.
+        l = ap.ranger(l, l[::-1])
+        frais = ap.reprendre(l, ap.lire_page(PAGE))
+        self.assertEqual([(a["piece"], a["nom"]) for a in frais], [(a["piece"], a["nom"]) for a in l])
+        self.assertEqual(ap.ecarts(frais)[0], ("Pièce", "Bureau", "Atelier"))
+        apres = ap.reprendre(l, ap.lire_page(PAGE.replace("Divan", "Canapé") + tuile("lightbulb", "Neuve")))
+        self.assertEqual([e[0] for e in ap.ecarts(apres)], ["Pièce", "Pièce de lit"])
+        self.assertEqual(apres[-1]["nom"], "Neuve")
+        ap.changer(lit, "piece", "Salon")  # retour en arrière : plus rien à reporter
+        self.assertNotIn("piece_google", lit)
+
+    def test_ranger(self):
+        l = [{"n": c} for c in "aBcDe"]
+        self.assertEqual("".join(x["n"] for x in ap.ranger(l, [l[4], l[0], l[2]])), "eBaDc")
+
+    def test_reconnu(self):
+        a = {"nom": "Divan"}
+        for reponse, attendu in (("Divan est éteint", "ok"), ("Excusez-moi, Divan n'est pas disponible actuellement.", "hors"),
+                                 ("", "inconnu"), ("Malheureusement, cet appareil n'a pas encore été configuré.", "inconnu"),
+                                 ("Lit et Bureau sont éteints", "inconnu")):
+            self.assertEqual(ap.reconnu(a, reponse), attendu)
 
     def test_phrases(self):
         self.assertEqual(ap.phrase("Divan", "off"), "éteins Divan")
@@ -117,11 +184,14 @@ class TestAppareils(unittest.TestCase):
         self.assertTrue(ap.lire_etat("Sapin est allumé.")["allume"])
         self.assertFalse(ap.lire_etat("Excusez-moi, je ne trouve pas Télé pour l'instant.")["joignable"])
         noms = ["Lit", "Lit bas", "Divan"]
-        self.assertEqual(ap.lire_lumieres("24 lumières sont éteintes", noms), dict.fromkeys(noms, False))
-        self.assertEqual(ap.lire_lumieres("Lit bas et Divan sont allumés. Et 22 lumières sont éteintes", noms),
+        self.assertEqual(ap.lire_resume("24 lumières sont éteintes", noms), dict.fromkeys(noms, False))
+        self.assertEqual(ap.lire_resume("Lit bas et Divan sont allumés. Et 22 lumières sont éteintes", noms),
                          {"Lit": False, "Lit bas": True, "Divan": True})
-        self.assertEqual(ap.lire_lumieres("7 lumières sont allumées. Et 2 lumières sont éteintes", noms), {})
-        self.assertEqual(ap.lire_lumieres("", noms), {})
+        self.assertEqual(ap.lire_resume("7 lumières sont allumées. Et 2 lumières sont éteintes", noms), {})
+        self.assertEqual(ap.lire_resume("", noms), {})
+        prises = ["Sapin", "Four"]
+        self.assertEqual(ap.lire_resume("2 prises connectées sont allumées.", prises), dict.fromkeys(prises, True))
+        self.assertEqual(ap.lire_resume("1 prise connectée est allumée.", prises), {})  # laquelle ?
 
 
 class TestEnceintes(unittest.TestCase):
@@ -232,8 +302,11 @@ class TestFenetre(unittest.TestCase):
         self.assistant.dire.side_effect = lambda q, langue=None: self.reponses.get(q, "D'accord")
         self.f = Fenetre(self.assistant, self.enceintes, self.maj)
         self.f.withdraw()
+        self.erreurs = []  # Tk avale les erreurs des clics et des dessins : on les retient
+        self.f.report_callback_exception = lambda *e: self.erreurs.append("".join(traceback.format_exception(*e)))
 
     def tearDown(self):
+        self.assertEqual(self.erreurs, [])
         if self.f._ouverte():
             self.f.destroy()
         Path(config.DOSSIER, "config.json").unlink(missing_ok=True)
@@ -260,13 +333,74 @@ class TestFenetre(unittest.TestCase):
     def test_lumieres(self):
         self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
         self.assertEqual(self.etat("Bureau", "Bureau"), "Éteint")
-        self.assertEqual(self.assistant.dire.call_count, 1)
-        self.f._objets["Bureau", "Bureau"].invoke()
+        self.assertEqual(self.dits().count((ap.RESUMES[ap.LUMIERE],)), 1)
+        self.assertFalse(any("Divan" in d[0] for d in self.dits()))  # une seule question pour toutes
+        self.f._objets["Bureau", "Bureau"].basculer()
         self.attendre(lambda: self.etat("Bureau", "Bureau") == "Allumé")
-        self.assistant.dire.assert_called_with("allume la lumière Bureau")
+        self.attendre(lambda: ("allume la lumière Bureau",) in self.dits())
         self.reponses["éteins Divan"] = "Désolé, Divan est indisponible."
-        self.f._objets["Salon", "Divan"].invoke()
-        self.attendre(lambda: "indisponible" in self.f.message.cget("text"))
+        self.f._objets["Salon", "Divan"].basculer()
+        self.assertEqual(self.etat("Salon", "Divan"), "Éteint")  # montré sans attendre Google…
+        self.attendre(lambda: "n'a pas pu éteindre : Divan" in self.f.message.cget("text"))
+        self.assertEqual(self.etat("Salon", "Divan"), "Allumé")  # … puis corrigé quand il refuse
+
+    def test_piece_en_meme_temps(self):
+        lampes = [{"nom": f"L{i}", "piece": "Z", "type": ap.LUMIERE, "hors_ligne": False} for i in range(6)]
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        self.assistant.dire.side_effect = lambda q, langue=None: time.sleep(0.3) or "OK"
+        debut = time.time()
+        self.f._commander(lampes, True)
+        self.assertTrue(all(self.f._resume(a)[0] for a in lampes))
+        self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
+        self.assertLess(time.time() - debut, 1)
+
+    def test_clics_rapides(self):
+        """Allumer puis éteindre aussitôt : les commandes partent dans l'ordre, la dernière l'emporte."""
+        divan = self.appareil("Divan")
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        self.assistant.dire.reset_mock()
+        self.assistant.dire.side_effect = lambda q, langue=None: time.sleep(0.15) or "OK"
+        for _ in range(3):
+            self.f._basculer([divan])
+        self.assertIs(self.f._resume(divan)[0], False)
+        self.attendre(lambda: not self.f._voulus)
+        self.assertIs(self.f._resume(divan)[0], False)
+        self.assertEqual(self.dits()[-1], ("éteins Divan",))
+
+    def test_etat_perime(self):
+        """Un état demandé avant un clic mais reçu après ne l'écrase pas."""
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        lent = threading.Event()
+        def repondre(q, langue=None):
+            if q == ap.RESUMES[ap.LUMIERE]:
+                lent.wait(5)
+                return "3 lumières sont allumées."
+            return "OK"
+        self.assistant.dire.side_effect = repondre
+        self.f._lire_etats("Lumière")
+        self.f._basculer([self.appareil("Divan")])
+        self.attendre(lambda: not self.f._voulus)
+        lent.set()
+        self.attendre(lambda: self.etat("Salon", "lit") == "Allumé")
+        self.assertEqual(self.etat("Salon", "Divan"), "Éteint")
+
+    def test_reponse_oubliee(self):
+        """Une réponse vide isolée est redemandée au lieu d'annoncer un échec."""
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        reponses = iter(["", "D'accord, j'éteins Divan."])
+        self.assistant.dire.side_effect = lambda q, langue=None: next(reponses)
+        self.f._basculer([self.appareil("Divan")])
+        self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
+        self.assertEqual(self.etat("Salon", "Divan"), "Éteint")
+
+    def test_google_se_tait(self):
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        self.reponses["éteins Divan"] = ""
+        self.f._basculer([self.appareil("Divan")])
+        self.attendre(lambda: "n'a pas pu éteindre" in self.f.message.cget("text"))
+        self.assistant.dire.side_effect = lambda q, langue=None: ""
+        self.f._basculer([self.appareil("Divan")])
+        self.attendre(lambda: "trop de demandes" in self.f.message.cget("text"))
         self.assertEqual(self.etat("Salon", "Divan"), "Allumé")
 
     def test_piece(self):
@@ -276,7 +410,7 @@ class TestFenetre(unittest.TestCase):
         self.f._ouvrir(None)
         tuile, lampes = self.f._tuiles_pieces["Salon"]
         self.assertTrue(tuile.allume)
-        tuile.invoke()
+        tuile.basculer()
         self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
         dits = [c.args[0] for c in self.assistant.dire.call_args_list]
         self.assertEqual(sorted(d for d in dits if d.startswith("éteins")), ["éteins Divan", "éteins lit"])
@@ -332,7 +466,7 @@ class TestFenetre(unittest.TestCase):
         for _ in range(2):
             self.f._regler_lampes("x", [divan], "couleur", (0, 1))
             self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
-        self.assertEqual(self.dits().count(("set Divan to red", "en-US")), 1)  # retenu : pas de second essai
+        self.assertEqual(self.dits().count(("set Divan to red", "en-US")), 2)  # répété une fois, puis retenu
         self.reponses["change la couleur de Divan en rouge"] = ""
         self.f._regler_lampes("x", [divan], "couleur", (0, 1))
         self.attendre(lambda: "n'a pas pu régler : Divan" in self.f.message.cget("text"))
@@ -363,6 +497,145 @@ class TestFenetre(unittest.TestCase):
         self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
         self.assertLessEqual(sum("2000" in d[0] for d in self.dits()), 1)
         self.assertEqual(sum("5000" in d[0] for d in self.dits()), 5)
+
+    def test_interrupteurs(self):
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        tout, _ = self.f._tout
+        self.assertTrue(tout.allume)
+        tout.invoke()
+        self.assertIs(tout.allume, False)
+        self.attendre(lambda: self.f.message.cget("text") == "C'est fait.")
+        self.assertEqual(self.dits().count((ap.phrase("toutes les lumières", "off"),)), 1)
+        self.assertEqual(self.etat("Salon", "Divan"), "Éteint")
+        self.f._ouvrir(self.appareil("Divan"))
+        self.assertIs(self.f.i_appareil.allume, False)
+        self.f.i_appareil.invoke()
+        self.attendre(lambda: (ap.phrase("Divan", "on"),) in self.dits() and not self.f._voulus)
+        self.assertIn("Allumé", self.f.l_appareil.cget("text"))
+        self.reponses[ap.phrase("Divan", "off")] = "Désolé, Divan est indisponible."
+        self.f.i_appareil.invoke()
+        self.attendre(lambda: "n'a pas pu éteindre" in self.f.message.cget("text"))
+        self.assertTrue(self.f.i_appareil.allume)  # refusé : l'interrupteur revient à l'état réel
+
+    def test_glisser_deposer(self):
+        self.f.deiconify()
+        self.f.page.unbind("<Configure>")  # nombre de tuiles choisi par le test, pas par la taille de la fenêtre
+        self.f._place = 1, 9
+        self.f._organiser()
+        self.f.update()
+        tuiles = [w for w in self.f.page.winfo_children()[-1].winfo_children() if isinstance(w, Tuile)]
+        self.assertEqual([w.nom for w in tuiles], ["Bureau", "Divan", "lit"])
+        premiere, derniere = tuiles[0], tuiles[2]
+        premiere._saisir(MagicMock(x=90, y=20))
+        premiere.glisser(derniere.winfo_rootx() + 5, derniere.winfo_rooty() + 5)
+        premiere._clic(MagicMock(x=90, y=20, x_root=0, y_root=0))
+        noms = [a["nom"] for a in config.charger()["appareils"] if a["type"] == ap.LUMIERE]
+        self.assertEqual(noms, ["Divan", "lit", "Bureau"])
+        self.assertEqual(len(config.charger()["appareils"]), 7)
+        premiere._clic(MagicMock(x=premiere.winfo_width() - 10, y=20))  # le crayon
+        self.assertEqual(self.f._vue[0], "modifier")
+        # D'une page à l'autre : la pièce Salon est déposée sur « Suivant », qui s'ouvre.
+        self.f._place = 1, 1
+        self.f._ouvrir(None)
+        self.f.update()
+        tuiles = [w for w in self.f.page.winfo_children()[-1].winfo_children() if isinstance(w, Tuile)]
+        suivant = dict(self.boutons(self.f.page))["Suivant  ›"]
+        tuiles[0]._saisir(MagicMock(x=90, y=20))
+        tuiles[0]._clic(MagicMock(x=90, y=20, x_root=suivant.winfo_rootx() + 5, y_root=suivant.winfo_rooty() + 5))
+        self.assertEqual(self.f._feuillet, 1)
+        self.assertEqual([a["nom"] for a in self.f._appareils if a["type"] == ap.LUMIERE], ["Bureau", "Divan", "lit"])
+
+    def test_renommer_et_deplacer(self):
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        divan = self.appareil("Divan")
+        self.f._ouvrir(("modifier", divan, None))
+        self.f.c_nom.delete(0, "end")
+        dict(self.boutons(self.f.page))["Enregistrer"].invoke()
+        self.assertIn("vides", self.f.message.cget("text"))
+        self.f.c_nom.insert(0, " Canapé  bleu ")
+        self.f.c_piece.set("Bureau")
+        dict(self.boutons(self.f.page))["Enregistrer"].invoke()
+        self.assertIn("2 changements", self.f.message.cget("text"))
+        tuile = self.f._objets["Salon", "Divan"]  # même identité, donc même état
+        self.assertEqual((tuile.nom, tuile.detail, tuile.allume), ("Canapé bleu", "Bureau", True))
+        tuile.basculer()
+        self.attendre(lambda: ("éteins Divan",) in self.dits() and not self.f._voulus)
+        self.f._construire()  # relu depuis le fichier
+        self.assertEqual(self.f._objets["Salon", "Divan"].nom, "Canapé bleu")
+        self.f._ouvrir(("nom_piece", "Bureau", None))
+        self.f.c_nom.delete(0, "end")
+        self.f.c_nom.insert(0, "salon")
+        dict(self.boutons(self.f.page))["Enregistrer"].invoke()
+        self.assertIn("existe déjà", self.f.message.cget("text"))
+        self.f.c_nom.delete(0, "end")
+        self.f.c_nom.insert(0, "Atelier")
+        dict(self.boutons(self.f.page))["Enregistrer"].invoke()
+        self.assertEqual({a["piece"] for a in config.charger()["appareils"]}, {"Atelier", "Salon"})
+
+        self.f._aller("Réglages")
+        self.f._ouvrir(("ecarts",))
+        self.reponses[ap.phrase("Canapé bleu", "etat")] = "Malheureusement, je ne connais pas"
+        dict(self.boutons(self.f.page))["C'est fait"].invoke()
+        self.attendre(lambda: "ne connaît pas encore : Canapé bleu" in self.f.message.cget("text"))
+        self.reponses[ap.phrase("Canapé bleu", "etat")] = "Canapé bleu est éteint"
+        dict(self.boutons(self.f.page))["C'est fait"].invoke()
+        self.attendre(lambda: "d'accord" in self.f.message.cget("text"))
+        self.assertEqual(ap.ecarts(config.charger()["appareils"]), [])
+        self.assertIs(self.f._resume(self.appareil("Canapé bleu"))[0], False)  # l'état a suivi
+
+    def test_verification_vocale(self):
+        self.attendre(lambda: self.etat("Salon", "Divan") == "Allumé")
+        self.reponses.update({"est-ce que Divan est allumé ?": "Divan est allumé", "est-ce que lit est allumé ?": "",
+                              "est-ce que Sapin est allumé ?": "Excusez-moi, Sapin n'est pas disponible actuellement."})
+        self.f._aller("Réglages")
+        self.f._ouvrir(("vocale",))
+        self.f._ferme.wait = lambda _: None
+        self.f.b_vocal.invoke()
+        self.attendre(lambda: self.f.message.cget("text") == "Vérification terminée.")
+        avis = {a["nom"]: a["vocal"] for a in config.charger()["appareils"]}
+        self.assertEqual((avis["Divan"], avis["lit"], avis["Sapin"], avis["Enceinte bureau"]), ("ok", "inconnu", "hors", "hors"))
+        self.assertTrue(self.appareil("Sapin")["hors_ligne"])
+        self.assertIn("allume Divan", self.f._conseil_vocal(self.appareil("Divan")))
+        # Google se tait en cours de route : ce qui reste n'est pas marqué comme inconnu.
+        for a in self.f._appareils:
+            a.pop("vocal")
+        self.assistant.dire.side_effect = lambda q, langue=None: ""
+        self.f.b_vocal.invoke()
+        self.attendre(lambda: "trop de demandes" in self.f.message.cget("text"))
+        self.assertIsNone(self.appareil("Divan").get("vocal"))
+
+    def test_zones_de_clic(self):
+        """La flèche ouvre, l'interrupteur bascule, le nom ne fait rien."""
+        faits = []
+        self.f.deiconify()
+        fin = time.time() + 0.4  # la page se replace une fois affichée
+        while time.time() < fin:
+            self.f.update()
+
+        def clics(ouvrir, basculer):
+            tuile = Tuile(self.f.page, self.f.t, "", "Essai", "", ouvrir, basculer)
+            tuile.pack(fill="x")
+            self.f.update()
+            l, s = tuile.winfo_width(), tuile.s
+            for x in (100 * s, l - 70 * s, l - 23 * s):
+                faits.clear()
+                tuile._clic(MagicMock(x=x, y=20))
+                yield list(faits)
+            tuile.destroy()
+
+        ouvrir, basculer = (lambda: faits.append("ouvrir")), (lambda: faits.append("basculer"))
+        self.assertEqual(list(clics(ouvrir, basculer)), [[], ["basculer"], ["ouvrir"]])
+        self.assertEqual(list(clics(None, basculer)), [[], ["basculer"], []])
+        self.assertEqual(list(clics(ouvrir, None)), [["ouvrir"]] * 3)
+
+    def test_intensite_puis_retour(self):
+        self.f._ouvrir(self.appareil("Divan"))
+        curseur = self.f.c_luminosite
+        curseur.set(30)
+        curseur._bouge(30)
+        self.f._ouvrir(None)
+        attendu = ap.phrase("Divan", "luminosite", 30)
+        self.attendre(lambda: any(c.args[0] == attendu for c in self.assistant.dire.call_args_list))
 
     def test_feuillets(self):
         self.f._place = 1, 1
@@ -557,9 +830,8 @@ class TestFenetre(unittest.TestCase):
 
     def test_erreur_affichee(self):
         self.assistant.dire.side_effect = OverDomoError("panne")
-        bouton = self.f._objets["Salon", "Divan"]
-        bouton.invoke()
-        self.attendre(lambda: self.f.message.cget("text") == "panne" and bouton.cget("state") == "normal")
+        self.f._objets["Salon", "Divan"].basculer()
+        self.attendre(lambda: self.f.message.cget("text") == "panne" and not self.f._voulus)
 
     def test_tous_les_themes(self):
         self.assertEqual(len(THEMES), 12)
