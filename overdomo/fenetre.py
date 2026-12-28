@@ -15,9 +15,10 @@ from . import VERSION, OverDomoError, annuaires, config, ecoute, systeme
 from . import appareils as ap
 from . import dessin
 from .ordinateur import PC
-from .playlist import ECHEC, SUIVANT, Playlist
+from .playlist import ECHEC, MARGE, SUIVANT, Playlist
 from .recherche import Recherche
 from .themes import DEFAUT, THEMES
+from .youtube import Hote, Introuvable
 
 ICONE = Path(__file__).with_name("icone.ico")
 ETATS = {"PLAYING": "Lecture", "PAUSED": "En pause", "BUFFERING": "Chargement"}
@@ -106,6 +107,7 @@ class Fenetre(ctk.CTk):
         self.iconbitmap(str(ICONE))
         self.geometry("1100x800")
         self.minsize(980, 660)
+        pc.youtube.attacher(self, lambda faire: self._resultats.put((None, lambda _: faire(), None, None)))
         self._construire()
         self.after(1000, self._verifier_appareils)
         self._boucle()
@@ -166,6 +168,7 @@ class Fenetre(ctk.CTk):
 
     def destroy(self):
         self._ferme.set()
+        self.pc.youtube.fermer()
         super().destroy()
 
     def _ouverte(self) -> bool:
@@ -243,7 +246,8 @@ class Fenetre(ctk.CTk):
         ctk.set_appearance_mode("light" if t.clair else "dark")
         self.configure(fg_color=t.fond)
         for enfant in self.winfo_children():
-            enfant.destroy()
+            if not isinstance(enfant, Hote):  # la musique continue pendant un changement de thème
+                enfant.destroy()
         self.favoris, self.service = annuaires.actualiser(c["favoris"]), c["service"]
         self._recherches, self.propositions, self._gouts = [], {}, {}  # par catégorie ; goûts : favoris déjà étudiés
         self._appareils = [{"piece": "Mes appareils", "type": ap.LUMIERE, "hors_ligne": False, **a}
@@ -398,8 +402,8 @@ class Fenetre(ctk.CTk):
 
     # --- Favoris et propositions, communs à toutes les enceintes ---
 
-    def _chercher(self, parent, lancer, enchainer, enceinte=None, ouvrir=None):
-        recherche = Recherche(parent, self, lancer, enchainer, enceinte, ouvrir)
+    def _chercher(self, parent, lancer, enchainer, enceinte=None, musique=None):
+        recherche = Recherche(parent, self, lancer, enchainer, enceinte, musique)
         recherche.pack(side="bottom", fill="both", expand=True, pady=(12, 0))  # sous les commandes, affichées plus tard
         self._recherches.append(recherche)
         return recherche
@@ -515,17 +519,28 @@ class Fenetre(ctk.CTk):
         l["recherche"] = self._chercher(
             cadre, lambda media: self._piloter(ident, "ecouter", media),
             lambda titres, rang=0: self._enchainer(ident, titres, rang),
-            **{"ouvrir": self._ouvrir_musique} if ident == PC else {"enceinte": lambda: l["nom_exact"]})
+            **{"musique": self._musique_du_pc} if ident == PC else {"enceinte": lambda: l["nom_exact"]})
         self._ajouter_tuile(l, ident, dessin.PC if ident == PC else dessin.SON, "")
+
+    def _lieux(self):
+        return [*self.enceintes.lister(), self.pc.etat()]
 
     def _piloter(self, ident, action, valeur=None):
         (self.pc if ident == PC else self.enceintes).commander(ident, action, valeur)
 
     # --- Mon PC ---
 
-    def _ouvrir_musique(self, texte, artiste):
-        self.pc.arreter()  # sinon, les deux se mélangent
-        webbrowser.open(ecoute.page_musique(texte, self.service, artiste))
+    def _musique_du_pc(self, choix, texte=""):
+        """Lance un artiste, un titre ou ce qui est écrit ; à appeler hors du fil graphique."""
+        nom = texte if choix["type"] == "libre" else choix["nom"]
+        titre, artiste = ("", nom) if choix["type"] == "artiste" else (nom, choix.get("artiste", ""))
+        trouve = self.pc.jouer_musique(titre, artiste, melange=choix["type"] != "titre")
+        return f"Lecture : {trouve}" if trouve else ""
+
+    def _connecter_youtube(self, bouton):
+        self.dire("J'ouvre YouTube Music…")
+        self.tache(self.pc.youtube.connecter, bouton,
+                   lambda _: self.dire("Connecte ton compte Premium dans la fenêtre de YouTube Music, puis ferme-la."))
 
     def choisir_sortie(self, sortie):
         self.dire(f"Je passe le son sur {sortie['nom']}…" if sortie["id"] else "Je suis le choix de Windows…")
@@ -562,7 +577,7 @@ class Fenetre(ctk.CTk):
         """Joue ces titres à la suite sur l'enceinte ; sans titre, arrête seulement de suivre la playlist en cours."""
         self._playlists.pop(ident, None)
         if titres:
-            self._playlists[ident] = Playlist(titres, rang)
+            self._playlists[ident] = Playlist(titres, rang, 1 if ident == PC else MARGE)  # sur le PC, tout le titre s'entend
             self._demander_titre(ident)
 
     def _avancer(self, ident, pas, bouton=None):
@@ -576,7 +591,7 @@ class Fenetre(ctk.CTk):
     def _demander_titre(self, ident, bouton=None):
         playlist = self._playlists[ident]
         rang, titre = playlist.rang, playlist.titre
-        enceinte = next((e for e in self.enceintes.lister() if e["id"] == ident), None)
+        enceinte = next((e for e in self._lieux() if e["id"] == ident), None)
         if not enceinte:
             del self._playlists[ident]
             return self.dire("Enceinte introuvable sur le réseau.", erreur=True)
@@ -588,14 +603,19 @@ class Fenetre(ctk.CTk):
         def repondu(reponse):
             if self._playlists.get(ident) is not playlist or playlist.rang != rang:
                 return  # arrêtée, ou déjà plus loin
-            if ap.refus(reponse):
+            if reponse is None or ap.refus(reponse):
                 self._suite_playlist(ident, playlist.rate())
             elif "station" in reponse.lower():
                 self.dire(f"{annonce}. {ecoute.STATION.format(self.service)}")
 
         def demander():
             try:
-                return self.demander(phrase)
+                if ident != PC:
+                    return self.demander(phrase)
+                self._musique_du_pc(titre)
+                return ""
+            except Introuvable:
+                return None
             except OverDomoError:  # rien ne jouera : le message dit pourquoi
                 if self._playlists.get(ident) is playlist:
                     del self._playlists[ident]
@@ -607,11 +627,11 @@ class Fenetre(ctk.CTk):
         if suite == SUIVANT:
             return self._avancer(ident, 1)
         del self._playlists[ident]
-        self.dire("Playlist arrêtée : Google n'arrive pas à lancer ses titres." if suite == ECHEC
-                  else "Playlist arrêtée : l'enceinte joue autre chose.", erreur=suite == ECHEC)
+        self.dire("Playlist arrêtée : ses titres ne se lancent pas." if suite == ECHEC
+                  else "Playlist arrêtée : autre chose a été lancé.", erreur=suite == ECHEC)
 
     def _suivre_playlists(self):
-        for e in self.enceintes.lister() if self._playlists else ():
+        for e in self._lieux() if self._playlists else ():
             if e["id"] in self._playlists and (suite := self._playlists[e["id"]].suivre(e)):
                 self._suite_playlist(e["id"], suite)
 
@@ -1295,6 +1315,9 @@ class Fenetre(ctk.CTk):
             self._bouton(ligne, "Retirer", self._retirer_decor, width=106).pack(side="right", padx=(0, 8))
         self._bouton(reglage("Compte Google", self._compte_google()), "Changer de compte" if self.assistant.connecte() else
                      "Se connecter", lambda: self._ouvrir(("compte",)), width=220).pack(side="right")
+        b = self._bouton(reglage("YouTube Music sur le PC", "Ton compte Premium, pour écouter sur Mon PC sans publicité"),
+                         "Ouvrir YouTube Music", lambda: self._connecter_youtube(b), width=220)
+        b.pack(side="right")
         self._bouton(reglage("Mes appareils", f"{len(self._appareils)} appareils dans la liste"), "Mettre à jour la liste",
                      self._fenetre_import, width=220).pack(side="right")
         self._bouton(reglage("Commande vocale", "Savoir quels appareils Google comprend à la voix"), "Vérifier mes appareils",

@@ -68,7 +68,11 @@ Choisis **Mon PC** à côté de tes enceintes. OverDomo retient ce choix.
 - **Radio et podcast** : OverDomo les lit lui-même, sans passer par Google. Il doit donc rester ouvert.
 - **Sortie** : ce bouton montre tes casques, haut-parleurs et autres sorties audio. Le son change de sortie sans attendre, même pendant une écoute. **Choix de Windows** suit la sortie habituelle du PC. Si la sortie choisie ne répond pas, par exemple un casque éteint, OverDomo garde la précédente et le signale.
 - **Volume** : il règle seulement le son d'OverDomo, pas celui des autres programmes.
-- **Musique** : un clic ouvre la recherche de l'artiste ou du titre sur YouTube Music ou Spotify, dans ton navigateur, où tu lances la lecture. Ces services ne laissent pas un autre programme jouer leur musique. Le navigateur utilise son propre compte et sa propre sortie audio : le bouton **Sortie** ne le concerne pas.
+- **Musique** : un clic sur un artiste ou un titre le lance directement, et **Ma playlist** enchaîne ses titres, comme sur une enceinte. Sur le PC, la musique vient toujours de YouTube Music : Spotify demanderait d'ouvrir un navigateur.
+
+La première fois, YouTube pose une question sur ses cookies : sa fenêtre s'ouvre pour que tu répondes. Pour écouter sans publicité, va dans **Réglages > YouTube Music sur le PC**, connecte ton compte Premium dans la fenêtre, puis ferme-la. OverDomo ne voit pas ton mot de passe. Ce compte peut être différent de celui de ta maison.
+
+OverDomo utilise pour cela le site officiel de YouTube Music, dans une fenêtre placée hors de l'écran. Si YouTube change son site, cette écoute peut cesser de fonctionner jusqu'à une mise à jour d'OverDomo. Elle a besoin de **Microsoft Edge WebView2**, déjà présent dans Windows 11.
 
 ## Ranger, renommer, changer de pièce
 
@@ -143,7 +147,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 Ce que tu écris dans la recherche, les styles de tes favoris et tes artistes favoris sont envoyés à des annuaires publics, sans compte ni nom : Radio Browser pour les radios, Apple pour les podcasts, Deezer pour la musique.
 
-Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La désinstallation ne les supprime pas. Ne partage ni `token.json` ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
+Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La connexion à YouTube Music y est aussi, dans le dossier `youtube`. La désinstallation ne les supprime pas. Ne partage ni `token.json` ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
 
 ## Tests
 

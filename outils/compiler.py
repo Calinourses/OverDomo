@@ -86,7 +86,8 @@ def main() -> None:
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--log-level=WARN",
             "--name=OverDomo", f"--icon={PROJET / 'overdomo/icone.ico'}",
             f"--add-data={PROJET / 'overdomo/icone.ico'}{os.pathsep}overdomo", "--collect-data=customtkinter",
-            "--collect-submodules=zeroconf", "--collect-submodules=winrt", f"--paths={PROJET}",
+            "--collect-submodules=zeroconf", "--collect-submodules=winrt",
+            "--collect-submodules=webview2", "--collect-binaries=webview2", f"--paths={PROJET}",
             f"--distpath={travail / 'exe'}", f"--workpath={travail / 'tmp'}", f"--specpath={travail}",
             str(PROJET / "overdomo.pyw")], check=True)
 

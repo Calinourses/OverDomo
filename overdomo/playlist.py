@@ -14,8 +14,8 @@ SUIVANT, INTERROMPUE, ECHEC = "suivant", "interrompue", "échec"
 class Playlist:
     """Suit la lecture d'une enceinte. suivre() dit quand passer au titre suivant, ou qu'autre chose a été lancé."""
 
-    def __init__(self, titres, rang=0):
-        self.titres, self.rang, self.echecs = titres, rang, 0
+    def __init__(self, titres, rang=0, marge=MARGE):
+        self.titres, self.rang, self.marge, self.echecs = titres, rang, marge, 0
         self._attente, self._avant, self._piste = False, (None, 0), None
         self._debut = self._perdue = self._limite = 0
         self._reste = self._duree = None
@@ -35,6 +35,8 @@ class Playlist:
         return ECHEC if self.echecs >= ESSAIS else SUIVANT
 
     def suivre(self, enceinte):
+        if enceinte.get("pub"):  # le titre reprendra, ou commencera, juste après
+            return None
         maintenant, titre, position = time.time(), enceinte["titre"], enceinte["position"] or 0
         joue = enceinte["etat"] in ("PLAYING", "BUFFERING", "PAUSED")
         if self._attente:
@@ -58,7 +60,7 @@ class Playlist:
             return SUIVANT if fini else INTERROMPUE
         self._duree = enceinte["duree"]
         self._reste = self._duree - position if self._duree else None
-        if self._duree and self._duree >= COURT and self._reste <= MARGE and enceinte["etat"] != "PAUSED":
+        if self._duree and self._duree >= COURT and self._reste <= self.marge and enceinte["etat"] != "PAUSED":
             return SUIVANT
         return None
 

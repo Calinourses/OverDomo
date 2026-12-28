@@ -3,11 +3,12 @@ PyChromecast==14.1.1
 google-auth-oauthlib==1.6.0
 customtkinter==6.0.0
 pillow==13.0.0
-winrt-Windows.Devices.Enumeration==4!10.0.28000.3231
-winrt-Windows.Foundation==4!10.0.28000.3231
-winrt-Windows.Foundation.Collections==4!10.0.28000.3231
-winrt-Windows.Media==4!10.0.28000.3231
-winrt-Windows.Media.Core==4!10.0.28000.3231
-winrt-Windows.Media.Devices==4!10.0.28000.3231
-winrt-Windows.Media.Playback==4!10.0.28000.3231
-winrt-Windows.Storage.Streams==4!10.0.28000.3231
+winrt-Windows.Devices.Enumeration==3.2.1
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Media==3.2.1
+winrt-Windows.Media.Core==3.2.1
+winrt-Windows.Media.Devices==3.2.1
+winrt-Windows.Media.Playback==3.2.1
+winrt-Windows.Storage.Streams==3.2.1
+webview2-Microsoft.Web.WebView2.Core==3.2.1  # impose la version de winrt

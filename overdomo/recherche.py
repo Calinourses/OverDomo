@@ -21,18 +21,18 @@ class Recherche(ctk.CTkFrame):
 
     enchainer(titres, rang) joue une playlist ; sans titre, il arrête de suivre celle en cours.
     enceinte() donne le nom exact pour les demandes passant par Google ; sans elle, ces choix sont masqués.
-    Sur le PC, ouvrir(texte, artiste) montre une musique dans le navigateur, et le reste se lance par son adresse.
+    Sur le PC, musique(choix, texte) lance un artiste ou un titre et dit ce qui joue ; le reste se lance par son adresse.
     """
 
-    def __init__(self, parent, fenetre, lancer, enchainer, enceinte=None, ouvrir=None):
+    def __init__(self, parent, fenetre, lancer, enchainer, enceinte=None, musique=None):
         super().__init__(parent, fg_color="transparent")
         self.fenetre, self._lancer, self._enchainer, self._enceinte = fenetre, lancer, enchainer, enceinte
-        self._navigateur = ouvrir
+        self._musique = musique
         self.categorie = "Radio"
         self._texte, self._annuaire, self._emission, self._occupe, self._attente = "", None, None, False, None
 
         ligne = fenetre._ligne(self, pady=(0, 6))
-        categories = [c for c in annuaires.CATEGORIES if enceinte or ouvrir or c != "Musique"]
+        categories = [c for c in annuaires.CATEGORIES if enceinte or musique or c != "Musique"]
         self.onglets = fenetre._onglets(ligne, categories, self.choisir, 90 * len(categories))
         self.onglets.set(self.categorie)
         self.onglets.pack(side="left", padx=(0, 8))
@@ -53,7 +53,7 @@ class Recherche(ctk.CTkFrame):
         self.categorie = categorie
         self.onglets.set(categorie)
         self.champ.configure(placeholder_text=INVITES[categorie])
-        self.fenetre._montrer(self.services, categorie == "Musique", side="right", padx=(8, 0), before=self.champ)
+        self.fenetre._montrer(self.services, categorie == "Musique" and not self._musique, side="right", padx=(8, 0), before=self.champ)
         self._chercher(self._texte)
 
     def ecrire(self, texte):
@@ -93,7 +93,7 @@ class Recherche(ctk.CTkFrame):
         self.fenetre.tache(chercher, fini=recu)
 
     def _possibles(self, choix):
-        return [c for c in choix if self._enceinte or self._navigateur or c["type"] != "google"]
+        return [c for c in choix if self._enceinte or self._musique or c["type"] != "google"]
 
     def _resultats(self):
         """Favoris et catalogue d'abord, puis l'annuaire, et de quoi demander à Google ce qui est écrit."""
@@ -103,9 +103,9 @@ class Recherche(ctk.CTkFrame):
             trouves += self._annuaire
         trouves = annuaires.uniques(trouves)
         if len(self._texte) > 1 and (self._enceinte and self.categorie != "Podcast"
-                                     or self._navigateur and self.categorie == "Musique"):
+                                     or self._musique and self.categorie == "Musique"):
             libre = {"type": "libre", "nom": f"« {self._texte} »", "url": "", "id": 0, "styles": [],
-                     "raison": "Demander à Google" if self._enceinte else "Chercher dans ton navigateur"}
+                     "raison": "Demander à Google" if self._enceinte else "Écouter ce que je trouve"}
             # En musique, Google comprend ce qui est écrit ; pour une radio, c'est un dernier recours.
             trouves.insert(0 if self.categorie == "Musique" else len(trouves[:3]), libre)
         return trouves
@@ -166,9 +166,7 @@ class Recherche(ctk.CTkFrame):
         elif valeur is AUTRE or valeur is PLAYLIST and action == "ouvrir":
             self._composer(self._montrer_playlist, valeur is AUTRE)
         elif valeur is PLAYLIST:
-            self._composer(self._montrer_playlist if self._navigateur else self._enchainer)
-        elif self._navigateur and annuaires.categorie(valeur) == "Musique" and "jour" not in valeur:
-            self._naviguer(valeur)
+            self._composer(self._enchainer)
         elif self._emission and self._emission[0] is PLAYLIST:
             self._enchainer(self._emission[1], self._emission[1].index(valeur))  # à partir de ce titre
         elif action == "ouvrir":
@@ -180,7 +178,11 @@ class Recherche(ctk.CTkFrame):
         elif valeur["type"] == "radio":
             self._jouer(f"Je lance {valeur['nom']}…", lambda: {
                 "nom": valeur["nom"], "url": valeur["url"], "type": valeur.get("format", "audio/mpeg")})
-        elif self._navigateur:
+        elif self._musique and annuaires.categorie(valeur) == "Musique":
+            self._enchainer(())
+            texte = self._texte
+            self._faire(f"Je lance {valeur['nom']}…", lambda: self._musique(valeur, texte), self.fenetre.dire)
+        elif self._musique:
             self._jouer(f"Je cherche {valeur['nom']}…", lambda: annuaires.radio_directe(valeur["nom"]))
         else:
             self._demander(valeur)
@@ -233,12 +235,6 @@ class Recherche(ctk.CTkFrame):
             return media["nom"]
 
         self._faire(annonce, lancer, lambda nom: self.fenetre.dire(f"Lecture : {nom}"))
-
-    def _naviguer(self, choix):
-        """La musique s'écoute sur le site du service : aucun ne la laisse jouer par un autre programme."""
-        nom = self._texte if choix["type"] == "libre" else choix["nom"]
-        self._faire(f"J'ouvre {self.fenetre.service}…", lambda: self._navigateur(nom, choix.get("artiste", "")),
-                    lambda _: self.fenetre.dire(f"{self.fenetre.service} est ouvert dans ton navigateur : lance la lecture là-bas."))
 
     def _demander(self, choix):
         """Fait lancer par Google une radio, un artiste ou un titre, et affiche sa réponse."""

@@ -9,6 +9,7 @@ from .assistant import Assistant
 from .enceintes import Enceintes
 from .misesajour import MisesAJour
 from .ordinateur import Ordinateur
+from .youtube import YouTube
 
 WM_CLOSE, SW_RESTORE = 0x0010, 9
 IDENTITE = "Calinourses.OverDomo"  # la même que celle des raccourcis (installateur.iss)
@@ -39,7 +40,7 @@ def ouvrir(assistant: Assistant) -> None:
     from .fenetre import Fenetre
 
     threading.Thread(target=assistant.prechauffer, daemon=True).start()
-    enceintes, pc, maj = Enceintes(), Ordinateur(config.charger()["pc"]), MisesAJour()
+    enceintes, pc, maj = Enceintes(), Ordinateur(config.charger()["pc"], YouTube(config.DOSSIER / "youtube")), MisesAJour()
     fenetre = Fenetre(assistant, enceintes, pc, maj)
     enceintes.demarrer()
     maj.demarrer()

@@ -30,7 +30,7 @@ from google.oauth2.credentials import Credentials
 
 from overdomo import OverDomoError, config, misesajour, systeme
 from overdomo import appareils as ap
-from overdomo import annuaires, ecoute, ordinateur, recherche
+from overdomo import annuaires, ecoute, ordinateur, recherche, youtube
 from overdomo.dessin import Bouton, Choix, Tuile
 from overdomo.assistant import IDENTITE, SCOPES, Assistant, html_en_texte
 from overdomo.enceintes import Enceintes
@@ -524,6 +524,19 @@ class TestPlaylist(unittest.TestCase):
         self.assertIsNone(self.voir("A", 0, apres=2))
         self.assertIsNone(self.voir("A", 50, apres=50))
 
+    def test_publicite_annoncee(self):
+        """Sur le PC, les publicités sont reconnues : ni leur durée ni leur titre ne comptent."""
+        self.p = Playlist(["a", "b"], marge=1)
+        self.p.demande({"titre": "Avant", "position": 50})
+        pub = {"titre": "Publicité", "position": 59, "duree": 60, "etat": "PLAYING", "pub": True}
+        self.heure += 40
+        self.assertIsNone(self.p.suivre(pub))
+        self.assertIsNone(self.voir("A", 0, apres=1))
+        self.assertIsNone(self.voir("A", 100, apres=100))
+        self.assertIsNone(self.p.suivre(pub))
+        self.assertIsNone(self.voir("A", 198, apres=120))
+        self.assertEqual(self.voir("A", 199.2, apres=1), SUIVANT)
+
     def test_le_service_enchaine_seul(self):
         self.voir("A", 1, apres=2)
         self.voir("A", 190, apres=189)
@@ -600,7 +613,8 @@ class TestOrdinateur(unittest.TestCase):
             f.setparams((1, 2, 8000, 0, "NONE", ""))
             f.writeframes(bytes(16000 * 60))
         self.media = {"nom": "Silence", "url": chemin.as_uri()}
-        self.pc = Ordinateur({"volume": 0})
+        self.youtube = MagicMock(active=False, lancee=False)
+        self.pc = Ordinateur({"volume": 0}, self.youtube)
         self.addCleanup(self.pc.arreter)
         if len(self.ailleurs(self.pc.sorties)) < 2:
             self.skipTest("aucune sortie audio")
@@ -658,12 +672,118 @@ class TestOrdinateur(unittest.TestCase):
                 etat = self.pc.etat()
                 self.assertEqual((etat["etat"], etat["titre"]), attendu)
 
+    def test_musique(self):
+        """YouTube Music remplace le lecteur de Windows, puis reçoit les commandes à sa place, une fois le son lancé."""
+        pc, y = self.pc, self.youtube
+        self.ailleurs(pc.commander, "pc", "ecouter", self.media)
+        y.arreter.assert_called_once()
+        pc.jouer_musique("Le Graal", "Kyo", True)
+        self.assertEqual((pc.etat()["etat"], y.jouer.call_args.args[:3]), ("IDLE", ("Le Graal", "Kyo", True)))
+        y.active, y.etat.return_value = True, {"etat": "BUFFERING", "titre": "Kyo · Le Graal"}
+        self.assertEqual((pc.etat()["titre"], pc.etat()["volume"]), ("Kyo · Le Graal", 0))
+        casque = {"id": "c", "nom": "Corsair", "detail": "Casque", "casque": True}
+        pc.commander("pc", "volume", 12)
+        pc.commander("pc", "muet", True)
+        pc.commander("pc", "suivant")
+        pc.choisir_sortie(casque)
+        y.commander.assert_not_called()  # le titre charge : tout sera réglé juste avant le son
+        y.lancee = True
+        y.jouer.call_args.args[3]()
+        y.commander.assert_called_once_with("volume", 12)
+        y.couper.assert_called_once_with(True)
+        y.sortir_sur.assert_called_once_with(["Corsair", "Casque"])
+        pc.commander("pc", "suivant")
+        y.commander.assert_called_with("suivant", None)
+        y.sortir_sur.return_value = False
+        with self.assertRaisesRegex(OverDomoError, "« Yeti » ne répond pas"):
+            pc.choisir_sortie({**casque, "nom": "Yeti"})
+        self.assertEqual(pc.sortie, casque)
+        y.sortir_sur.return_value = True
+        pc.choisir_sortie(ordinateur.WINDOWS)
+        y.sortir_sur.assert_called_with([])
+
     def test_noms_des_sorties(self):
         for nom, attendu in (("Haut-parleurs (Yeti Classic)", ("Yeti Classic", "Haut-parleurs", False)),
                              ("Oreillette de casque (CORSAIR (R) VOID)", ("CORSAIR (R) VOID", "Oreillette de casque", True)),
                              ("27M2N3200 (NVIDIA Audio)", ("27M2N3200", "NVIDIA Audio", False)), ("Écran", ("Écran", "", False))):
             s = ordinateur.decrire("x", nom)
             self.assertEqual((s["nom"], s["detail"], s["casque"]), attendu)
+
+
+class TestYouTube(unittest.TestCase):
+    def setUp(self):
+        self.y = youtube.YouTube(Path("inutile"))
+        self.y.attacher(object(), lambda faire: faire())
+        self.y._page = MagicMock()
+        self.pistes, self.ordre, self.y._recu = [], [], {}
+        self.y._js = lambda code: self.pistes if code is youtube._PISTES else self.ordre.append(code)
+        self.y._naviguer = lambda adresse: (self.ordre.append(adresse), self.y._recu.update(pret=True, pause=False))
+
+    @staticmethod
+    def piste(titre, detail, ident="x", officiel=True):
+        return {"titre": titre, "detail": detail, "id": ident, "officiel": officiel}
+
+    def test_choisir(self):
+        pistes = [self.piste("Never Gonna Give You Up", "Titre • Rick Astley", "1"),
+                  self.piste("Together Forever (Live)", "Rick Astley • 7:28", "2", False),
+                  self.piste("Together Forever (Lover's Leap Extended Mix)", "Rick Astley • 5:40", "3"),
+                  self.piste("Together Forever", "Rick Astley • 3:26", "4")]
+        for titre, artiste, exact, attendu in (
+                ("Together Forever", "Rick Astley", True, "4"), ("Together Forever (Remastered)", "rick astley", True, "4"),
+                ("", "Rick Astley", True, "1"), ("Together Forever", "Kyo", False, None), ("Together", "Rick Astley", True, None),
+                ("Together", "Rick Astley", False, "4"), ("together rick astley", "", True, "3"), ("Absent", "", False, None)):
+            piste = youtube.choisir(pistes, titre, artiste, exact)
+            self.assertEqual(piste and piste["id"], attendu, (titre, artiste, exact))
+
+    def test_jouer(self):
+        """Le son n'est rendu qu'une fois le volume et la sortie choisis."""
+        self.pistes = [self.piste("La Quête", "Orelsan • 3:55", "abc")]
+        self.assertEqual(self.y.jouer("La Quête", "Orelsan", True, lambda: self.ordre.append("régler")), "La Quête")
+        self.assertEqual(self.ordre[0], "https://music.youtube.com/search?q=La%20Qu%C3%AAte%20Orelsan")
+        self.assertEqual(self.ordre[1], "https://music.youtube.com/watch?v=abc&list=RDAMVMabc")
+        self.assertIn("seekTo(0", self.ordre[2])
+        self.assertEqual((self.ordre[3], self.y._page.is_muted, self.y.lancee), ("régler", True, True))
+        self.y._noter({"pret": True, "pause": False, "titre": "La Quête", "artiste": "Orelsan", "position": 3, "duree": 235})
+        etat = self.y.etat()
+        self.assertEqual((etat["etat"], etat["titre"], etat["deplacable"]), ("PLAYING", "Orelsan · La Quête", True))
+        self.y._noter({"pret": True, "pause": True, "pub": True, "titre": "Lessive", "duree": 15})
+        etat = self.y.etat()
+        self.assertEqual((etat["etat"], etat["titre"], etat["deplacable"], etat["pub"]), ("PAUSED", "Publicité", False, True))
+        self.y.arreter()
+        self.assertFalse(self.y.active)
+        self.y._page.navigate.assert_called_with("about:blank")
+
+    def test_echecs(self):
+        with patch.object(youtube, "PATIENCE", 0.2):
+            with self.assertRaisesRegex(youtube.Introuvable, "pas trouvé « Absent »"):
+                self.y.jouer("Absent", "Kyo", False, None)
+            self.pistes = [self.piste("Le Graal", "Kyo")]
+            self.y._naviguer = lambda _: None
+            with self.assertRaisesRegex(youtube.Introuvable, "pas pu lancer « Le Graal »"):
+                self.y.jouer("Le Graal", "Kyo", False, None)
+        self.assertFalse(self.y.active)
+
+    def test_arret_pendant_la_recherche(self):
+        regler = MagicMock()
+        self.y._naviguer = lambda _: self.y.arreter()
+        self.assertEqual(self.y.jouer("Le Graal", "Kyo", False, regler), "")
+        regler.assert_not_called()
+
+    def test_question_de_youtube(self):
+        """Une question sur les cookies est montrée à l'utilisateur, jamais acceptée à sa place."""
+        del self.y._naviguer
+        self.y._hote = MagicMock(visible=False)
+        def arriver(adresse, reussie=True):
+            self.y._page.navigate.side_effect = lambda _: (setattr(self.y._page, "source", adresse), self.y._arrivee(reussie))
+        arriver("https://consent.youtube.com/m?continue=x")
+        self.y._hote.montrer.side_effect = lambda: setattr(self.y._hote, "visible", True)
+        with self.assertRaisesRegex(OverDomoError, "une question pour toi"):
+            self.y.jouer("Le Graal", "Kyo", False, None)
+        self.assertEqual((self.y._hote.montrer.call_count, self.y._page.navigate.call_count), (1, 1))  # la question reste affichée
+        self.y._hote.visible = False
+        arriver("https://music.youtube.com/", False)  # pas d'Internet
+        with self.assertRaisesRegex(OverDomoError, "ne répond pas"):
+            self.y.jouer("Le Graal", "Kyo", False, None)
 
 
 class TestFenetre(unittest.TestCase):
@@ -682,7 +802,7 @@ class TestFenetre(unittest.TestCase):
         self.annuaire = patch("overdomo.annuaires._lire", return_value={}).start()  # jamais d'Internet dans les tests
         self.addCleanup(patch.stopall)
         self.pc = MagicMock(sortie=ordinateur.WINDOWS)
-        self.pc.etat.return_value = Ordinateur({}).etat()
+        self.pc.etat.return_value = Ordinateur({}, MagicMock(active=False)).etat()
         self.pc.reglages.return_value = {"sortie": ordinateur.WINDOWS, "volume": 50}
         self.f = Fenetre(self.assistant, self.enceintes, self.pc, self.maj)
         self.f.withdraw()
@@ -1196,7 +1316,7 @@ class TestFenetre(unittest.TestCase):
         return {c["nom"]: c for c in recherche.grille._sections[section]["cases"]}
 
     def test_mon_pc(self):
-        """Radios et podcasts se lancent par leur adresse, la musique dans le navigateur ; Google n'est jamais sollicité."""
+        """Radios et podcasts se lancent par leur adresse, la musique par YouTube Music ; Google n'est jamais sollicité."""
         self.f._aller("Son")
         self.f._actualiser()
         self.assertEqual(list(self.f._lignes), ["u1", ordinateur.PC])  # « Toutes » ne compte que les enceintes
@@ -1221,19 +1341,25 @@ class TestFenetre(unittest.TestCase):
         titre = {**annuaires._choix("titre", "Together (Live)", ident=1), "artiste": "Rick Astley", "artiste_id": 2}
         pc.choisir("Musique")
         pc.ecrire("L'été & moi")
-        with patch("webbrowser.open") as ouvrir:
-            for agir, adresse in (
-                    (pc._premier, "https://music.youtube.com/search?q=L%27%C3%A9t%C3%A9%20%26%20moi"),
-                    (lambda: pc._agir("lancer", titre), "https://music.youtube.com/search?q=Together%20Rick%20Astley")):
-                ouvrir.reset_mock()
-                self.messages.clear()
-                agir()
-                self.attendre(lambda: any("dans ton navigateur" in m for m in self.messages))
-                ouvrir.assert_called_once_with(adresse)
-        self.pc.arreter.assert_called()  # la radio se tait
-        with patch.object(annuaires, "composer", return_value=[titre]):
-            pc._agir("lancer", recherche.PLAYLIST)  # pas d'enchaînement dans un navigateur : on choisit le titre
-            self.attendre(lambda: pc._emission)
+        self.assertFalse(pc.services.winfo_manager())  # YouTube Music d'office
+        self.pc.jouer_musique.return_value = "Trouvé"
+        for agir, attendu in ((pc._premier, (("L'été & moi", ""), True)),
+                              (lambda: pc._agir("lancer", titre), (("Together (Live)", "Rick Astley"), False)),
+                              (lambda: pc._agir("lancer", annuaires._choix("artiste", "Kyo", ident=3)), (("", "Kyo"), True))):
+            self.messages.clear()
+            agir()
+            self.attendre(lambda: "Lecture : Trouvé" in self.messages)
+            appel = self.pc.jouer_musique.call_args
+            self.assertEqual((appel.args, appel.kwargs["melange"]), attendu)
+        autre = {**titre, "nom": "Autre"}
+        self.pc.jouer_musique.side_effect = [youtube.Introuvable("absent"), "Autre"]
+        with patch.object(annuaires, "composer", return_value=[titre, autre, titre]):
+            pc._agir("lancer", recherche.PLAYLIST)  # un titre introuvable est passé
+            self.attendre(lambda: self.pc.jouer_musique.call_args.args == ("Autre", "Rick Astley"))
+        self.assertEqual(self.f._playlists[ordinateur.PC].rang, 1)
+        self.pc.jouer_musique.side_effect = OverDomoError("YouTube a une question pour toi")
+        self.f._avancer(ordinateur.PC, 1)
+        self.attendre(lambda: "une question pour toi" in self.f.message.cget("text"))
         self.assertEqual(self.f._playlists, {})
         self.enceintes.commander.assert_not_called()
         self.assistant.dire.assert_not_called()

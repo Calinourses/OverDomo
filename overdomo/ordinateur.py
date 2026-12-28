@@ -1,4 +1,7 @@
-"""Écoute sur ce PC, avec le lecteur intégré à Windows : casque, haut-parleurs ou toute autre sortie audio."""
+"""Écoute sur ce PC : casque, haut-parleurs ou toute autre sortie audio.
+
+Radios et podcasts passent par le lecteur intégré à Windows, la musique par YouTube Music.
+"""
 
 import re
 import threading
@@ -37,7 +40,8 @@ def decrire(ident: str, nom: str) -> dict:
 class Ordinateur:
     """Se commande comme une enceinte (voir Enceintes). Tout sauf etat() s'appelle hors du fil graphique."""
 
-    def __init__(self, reglages: dict):
+    def __init__(self, reglages: dict, youtube):
+        self.youtube = youtube
         self.sortie, self._volume = reglages.get("sortie") or WINDOWS, reglages.get("volume", 50)
         self._muet, self._lecteur, self._media, self._verrou = False, None, None, threading.RLock()
 
@@ -45,6 +49,9 @@ class Ordinateur:
         return {"sortie": self.sortie, "volume": self._volume}
 
     def etat(self) -> dict:
+        fiche = {"id": PC, "nom": "Mon PC", "modele": "", "pret": True, "volume": self._volume, "muet": self._muet}
+        if self.youtube.active:
+            return fiche | self.youtube.etat()
         media, lecteur, etat, position, duree = self._media, self._lecteur, "IDLE", None, None
         if media:
             etat = "BUFFERING"
@@ -57,13 +64,13 @@ class Ordinateur:
                 position = seance.position.total_seconds()
             except OSError:
                 pass  # lecteur fermé entre-temps
-        return {"id": PC, "nom": "Mon PC", "modele": "", "pret": True, "volume": self._volume, "muet": self._muet,
-                "etat": etat, "titre": media and media["nom"], "suivant": False, "precedent": False,
-                "deplacable": bool(duree), "position": position, "duree": duree}
+        return fiche | {"etat": etat, "titre": media and media["nom"], "suivant": False, "precedent": False,
+                        "deplacable": bool(duree), "position": position, "duree": duree}
 
     def commander(self, _ident: str, action: str, valeur=None) -> None:
         try:
             if action == "ecouter":
+                self.youtube.arreter()
                 self._media = valeur  # interrompt une écoute qui n'a pas encore démarré
                 with self._verrou:
                     if self._media is valeur:
@@ -74,10 +81,17 @@ class Ordinateur:
                 self._volume = max(0, min(100, int(valeur)))
                 if self._lecteur:
                     self._lecteur.volume = self._volume / 100
+                elif self.youtube.lancee:
+                    self.youtube.commander("volume", self._volume)
             elif action == "muet":
                 self._muet = bool(valeur)
                 if self._lecteur:
                     self._lecteur.is_muted = self._muet
+                elif self.youtube.lancee:
+                    self.youtube.couper(self._muet)
+            elif self.youtube.active:
+                if self.youtube.lancee:
+                    self.youtube.commander(action, valeur)
             elif self._media is None or self._lecteur is None:
                 raise OverDomoError("Rien n'est en cours de lecture sur ce PC.")
             elif action == "position":
@@ -87,7 +101,20 @@ class Ordinateur:
         except OSError as e:
             raise OverDomoError(f"Windows n'a pas exécuté la commande : {e}") from e
 
+    def jouer_musique(self, titre: str, artiste: str, melange: bool) -> str:
+        """Lance une musique sur YouTube Music, et donne le nom de la piste trouvée."""
+        self._media = None
+        self._fermer()
+        return self.youtube.jouer(titre, artiste, melange, self._regler_youtube)
+
+    def _regler_youtube(self):
+        self.youtube.commander("volume", self._volume)
+        self.youtube.couper(self._muet)
+        if not self.youtube.sortir_sur([self.sortie["nom"], self.sortie["detail"]] if self.sortie["id"] else []):
+            raise OverDomoError(self._expliquer(SORTIE_ABSENTE[0]))
+
     def arreter(self) -> None:
+        self.youtube.arreter()
         self._media = None
         self._fermer()
 
@@ -96,7 +123,7 @@ class Ordinateur:
     def sorties(self) -> list[dict]:
         """Le choix de Windows, puis les vrais appareils, puis les sorties virtuelles (Voicemeeter…)."""
         try:
-            trouvees = [decrire(d.id, d.name) for d in DeviceInformation.find_all_async(DeviceClass.AUDIO_RENDER).get()]
+            trouvees = [decrire(d.id, d.name) for d in DeviceInformation.find_all_async_device_class(DeviceClass.AUDIO_RENDER).get()]
             habituelle = MediaDevice.get_default_audio_render_id(AudioDeviceRole.DEFAULT)
         except OSError as e:
             raise OverDomoError("Windows ne donne pas la liste des sorties audio.") from e
@@ -109,6 +136,12 @@ class Ordinateur:
         with self._verrou:
             avant, media, etat = self.sortie, self._media, self.etat()
             self.sortie = sortie
+            if self.youtube.active:
+                try:
+                    return self._regler_youtube() if self.youtube.lancee else None
+                except OverDomoError:
+                    self.sortie = avant
+                    raise
             if media is None:
                 return
             reprise = media, etat["position"] if etat["duree"] else 0, etat["etat"] == "PAUSED"
@@ -133,7 +166,7 @@ class Ordinateur:
             lecteur.volume, lecteur.is_muted = self._volume / 100, self._muet
             if self.sortie["id"]:
                 lecteur.audio_device = DeviceInformation.create_from_id_async(self.sortie["id"]).get()
-            lecteur.add_media_failed(lambda _, panne: (pannes.append(panne.extended_error_code), self._finie(media)))
+            lecteur.add_media_failed(lambda _, panne: (pannes.append(panne.extended_error_code.value), self._finie(media)))
             lecteur.add_media_ended(lambda *_: self._finie(media))
             element = MediaPlaybackItem(MediaSource.create_from_uri(Uri(media["url"])))
             fiche = element.get_display_properties()  # montrée par Windows avec les touches multimédias
