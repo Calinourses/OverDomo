@@ -2,6 +2,7 @@
 
 import re
 from email.utils import parsedate_to_datetime
+from urllib.parse import quote
 from xml.etree.ElementTree import ParseError, XMLPullParser
 
 import requests
@@ -73,6 +74,7 @@ PODCASTS = {
 }
 STATION = "Google joue une station au lieu du titre : {} Premium n'est pas actif sur le compte connecté."
 SERVICES = ("Spotify", "YouTube Music")
+_RECHERCHES = {"Spotify": "https://open.spotify.com/search/{}", "YouTube Music": "https://music.youtube.com/search?q={}"}
 EPISODES = 20
 _TAILLE_MAX = 5_000_000
 
@@ -86,6 +88,11 @@ def demande_musique(texte: str, service: str, enceinte: str, artiste: str = "") 
     if artiste:  # « Un autre monde (Remasterisé) » se demande sans les parenthèses
         texte = f"{sans_details(texte)} de {artiste}"
     return f"joue {' '.join(texte.split())} sur {service} sur {enceinte}"
+
+
+def page_musique(texte: str, service: str, artiste: str = "") -> str:
+    """Page du service où choisir cette musique, pour l'écouter sur le PC."""
+    return _RECHERCHES[service].format(quote(f"{sans_details(texte)} {artiste}".strip() if artiste else texte, safe=""))
 
 
 def demande_radio(nom: str, enceinte: str) -> str:

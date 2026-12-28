@@ -8,6 +8,7 @@ from . import OverDomoError, config
 from .assistant import Assistant
 from .enceintes import Enceintes
 from .misesajour import MisesAJour
+from .ordinateur import Ordinateur
 
 WM_CLOSE, SW_RESTORE = 0x0010, 9
 IDENTITE = "Calinourses.OverDomo"  # la même que celle des raccourcis (installateur.iss)
@@ -38,14 +39,15 @@ def ouvrir(assistant: Assistant) -> None:
     from .fenetre import Fenetre
 
     threading.Thread(target=assistant.prechauffer, daemon=True).start()
-    enceintes, maj = Enceintes(), MisesAJour()
-    fenetre = Fenetre(assistant, enceintes, maj)
+    enceintes, pc, maj = Enceintes(), Ordinateur(config.charger()["pc"]), MisesAJour()
+    fenetre = Fenetre(assistant, enceintes, pc, maj)
     enceintes.demarrer()
     maj.demarrer()
     try:
         fenetre.mainloop()
     finally:
         maj.arreter()
+        pc.arreter()
         enceintes.arreter()
         assistant.fermer()
 

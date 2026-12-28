@@ -20,6 +20,9 @@ DEFAUT = {
     "favoris": [],
     # Service qui joue la musique.
     "service": "YouTube Music",
+    # Où écouter : dernière enceinte choisie, ou « pc », avec la sortie audio et le volume de ce PC.
+    "enceinte": None,
+    "pc": {},
 }
 
 

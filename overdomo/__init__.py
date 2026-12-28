@@ -1,6 +1,6 @@
 """OverDomo : pilotage de la maison via Google Assistant et Cast."""
 
-VERSION = "2026.12.28.1556"  # date de fabrication, écrite par outils/compiler.py
+VERSION = "2026.12.28.1938"  # date de fabrication, écrite par outils/compiler.py
 
 
 class OverDomoError(Exception):

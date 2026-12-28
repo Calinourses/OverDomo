@@ -11,7 +11,9 @@ import threading
 import time
 import traceback
 import unittest
+import wave
 import winreg
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
@@ -28,11 +30,12 @@ from google.oauth2.credentials import Credentials
 
 from overdomo import OverDomoError, config, misesajour, systeme
 from overdomo import appareils as ap
-from overdomo import annuaires, ecoute
+from overdomo import annuaires, ecoute, ordinateur, recherche
 from overdomo.dessin import Bouton, Choix, Tuile
 from overdomo.assistant import IDENTITE, SCOPES, Assistant, html_en_texte
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
+from overdomo.ordinateur import Ordinateur
 from overdomo.playlist import ECHEC, INTERROMPUE, SUIVANT, Playlist
 from overdomo.themes import THEMES
 
@@ -295,8 +298,8 @@ class TestMisesAJour(unittest.TestCase):
         return misesajour.MisesAJour()
 
     def test_valide(self):
-        m = self.preparer("99.0.0")
-        self.assertEqual(m.verifier(), "99.0.0")
+        m = self.preparer("9999.101.0")
+        self.assertEqual(m.verifier(), "9999.1.1.0")
         self.assertEqual(m.telecharger().read_bytes(), b"setup")
 
     def test_deja_a_jour(self):
@@ -320,7 +323,7 @@ class TestMisesAJour(unittest.TestCase):
 
     def test_essais_au_demarrage(self):
         """GitHub injoignable : nouvel essai après 1 min puis 5 min ; une version trouvée est à proposer."""
-        m, attentes = self.preparer("99.0.0"), []
+        m, attentes = self.preparer("9999.101.0"), []
         ouvrir, pannes = misesajour._ouvrir, [OSError("hors ligne"), OSError("hors ligne")]
         with patch.object(misesajour, "_ouvrir", lambda u: (_ for _ in ()).throw(pannes.pop()) if pannes else ouvrir(u)), \
                 patch.object(m._arret, "wait", lambda s: attentes.append(s) or s == misesajour.INTERVALLE):
@@ -330,11 +333,11 @@ class TestMisesAJour(unittest.TestCase):
 
     def test_fichier_modifie_ou_ancien_renomme(self):
         for options in ({"recu": b"pirate"}, {"signee": "1.0.0"}):
-            m = self.preparer("99.0.1", **options)
+            m = self.preparer("9999.101.1", **options)
             m.verifier()
             with self.assertRaisesRegex(OverDomoError, "signature"):
                 m.telecharger()
-            self.assertFalse((config.DOSSIER / "maj" / "OverDomo-Setup-99.0.1.exe").exists())
+            self.assertFalse((config.DOSSIER / "maj" / "OverDomo-Setup-9999.101.1.exe").exists())
 
 
 def flux(*items):
@@ -586,6 +589,83 @@ class TestSysteme(unittest.TestCase):
         run.assert_not_called()
 
 
+class TestOrdinateur(unittest.TestCase):
+    """Avec le vrai lecteur de Windows, et un fichier silencieux."""
+
+    def setUp(self):
+        self.dossier = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dossier.cleanup)
+        chemin = Path(self.dossier.name, "silence.wav")
+        with wave.open(str(chemin), "wb") as f:
+            f.setparams((1, 2, 8000, 0, "NONE", ""))
+            f.writeframes(bytes(16000 * 60))
+        self.media = {"nom": "Silence", "url": chemin.as_uri()}
+        self.pc = Ordinateur({"volume": 0})
+        self.addCleanup(self.pc.arreter)
+        if len(self.ailleurs(self.pc.sorties)) < 2:
+            self.skipTest("aucune sortie audio")
+
+    @staticmethod
+    def ailleurs(faire, *args):
+        """Hors du fil graphique, comme dans le programme."""
+        with ThreadPoolExecutor(1) as fil:
+            return fil.submit(faire, *args).result()
+
+    def test_ecoute(self):
+        pc = self.pc
+        self.assertEqual((pc.etat()["etat"], pc.etat()["volume"]), ("IDLE", 0))
+        with self.assertRaisesRegex(OverDomoError, "Rien n'est en cours"):
+            self.ailleurs(pc.commander, "pc", "pause")
+        self.ailleurs(pc.commander, "pc", "ecouter", self.media)
+        etat = pc.etat()
+        self.assertEqual((etat["etat"], etat["titre"], etat["deplacable"], round(etat["duree"])), ("PLAYING", "Silence", True, 60))
+        self.ailleurs(pc.commander, "pc", "position", 30)
+        self.ailleurs(pc.commander, "pc", "pause")
+        for _ in range(100):
+            if pc.etat()["etat"] == "PAUSED" and pc.etat()["position"] >= 30:
+                break
+            time.sleep(0.02)
+        self.assertEqual(pc.etat()["etat"], "PAUSED")
+        self.ailleurs(pc.choisir_sortie, ordinateur.WINDOWS)  # reprend au même endroit, toujours en pause
+        self.assertGreaterEqual(round(pc.etat()["position"]), 30)
+        self.ailleurs(pc.commander, "pc", "stop")
+        self.assertEqual(pc.etat()["etat"], "IDLE")
+
+    def test_echecs(self):
+        for adresse in (self.media["url"].replace("silence", "absent"), "pas une adresse"):
+            with self.assertRaisesRegex(OverDomoError, "Le PC n'a pas pu"):
+                self.ailleurs(self.pc.commander, "pc", "ecouter", {"nom": "Rien", "url": adresse})
+            self.assertEqual(self.pc.etat()["etat"], "IDLE")
+        self.pc.sortie = {**ordinateur.WINDOWS, "id": "x", "nom": "Casque"}
+        self.assertRegex(self.pc._expliquer(0xC00D4E85 - 2**32), "« Casque » ne répond pas")  # code reçu en négatif
+        self.pc.sortie = ordinateur.WINDOWS
+        self.ailleurs(self.pc.commander, "pc", "ecouter", self.media)
+        with self.assertRaises(OverDomoError):
+            self.ailleurs(self.pc.choisir_sortie, {"id": "inconnue", "nom": "Casque", "detail": "", "casque": True})
+        self.assertEqual(self.pc.sortie, ordinateur.WINDOWS)  # l'écoute continue sur l'ancienne sortie
+        self.assertEqual(self.pc.etat()["etat"], "PLAYING")
+
+    def test_arret_pendant_le_demarrage(self):
+        """Le dernier choix gagne : un arrêt ou une autre écoute abandonne celle qui démarre, sans erreur."""
+        autre = {**self.media, "nom": "Autre"}
+        for suite, attendu in ((("stop",), ("IDLE", None)), (("ecouter", autre), ("PLAYING", "Autre"))):
+            for delai in (0, 0.03, 0.1):
+                with ThreadPoolExecutor(2) as fils:
+                    premiere = fils.submit(self.pc.commander, "pc", "ecouter", self.media)
+                    time.sleep(delai)
+                    fils.submit(self.pc.commander, "pc", *suite).result()
+                    premiere.result()
+                etat = self.pc.etat()
+                self.assertEqual((etat["etat"], etat["titre"]), attendu)
+
+    def test_noms_des_sorties(self):
+        for nom, attendu in (("Haut-parleurs (Yeti Classic)", ("Yeti Classic", "Haut-parleurs", False)),
+                             ("Oreillette de casque (CORSAIR (R) VOID)", ("CORSAIR (R) VOID", "Oreillette de casque", True)),
+                             ("27M2N3200 (NVIDIA Audio)", ("27M2N3200", "NVIDIA Audio", False)), ("Écran", ("Écran", "", False))):
+            s = ordinateur.decrire("x", nom)
+            self.assertEqual((s["nom"], s["detail"], s["casque"]), attendu)
+
+
 class TestFenetre(unittest.TestCase):
     def setUp(self):
         self.assistant, self.enceintes, self.maj = MagicMock(), MagicMock(), MagicMock(disponible=None)
@@ -601,7 +681,10 @@ class TestFenetre(unittest.TestCase):
         vider_annuaires()
         self.annuaire = patch("overdomo.annuaires._lire", return_value={}).start()  # jamais d'Internet dans les tests
         self.addCleanup(patch.stopall)
-        self.f = Fenetre(self.assistant, self.enceintes, self.maj)
+        self.pc = MagicMock(sortie=ordinateur.WINDOWS)
+        self.pc.etat.return_value = Ordinateur({}).etat()
+        self.pc.reglages.return_value = {"sortie": ordinateur.WINDOWS, "volume": 50}
+        self.f = Fenetre(self.assistant, self.enceintes, self.pc, self.maj)
         self.f.withdraw()
         self.messages, dire = [], self.f.dire
         self.f.dire = lambda texte, erreur=False: (self.messages.append(texte), dire(texte, erreur))[1]
@@ -1111,6 +1194,67 @@ class TestFenetre(unittest.TestCase):
     @staticmethod
     def cases(recherche, section=0):
         return {c["nom"]: c for c in recherche.grille._sections[section]["cases"]}
+
+    def test_mon_pc(self):
+        """Radios et podcasts se lancent par leur adresse, la musique dans le navigateur ; Google n'est jamais sollicité."""
+        self.f._aller("Son")
+        self.f._actualiser()
+        self.assertEqual(list(self.f._lignes), ["u1", ordinateur.PC])  # « Toutes » ne compte que les enceintes
+        self.assertIsNone(self.f._enceinte)
+        self.assertTrue(self.f._lignes["u1"]["tuile"].choisie)  # une enceinte d'abord, tant que rien n'est choisi
+        l = self.f._lignes[ordinateur.PC]
+        l["tuile"].ouvrir()
+        self.assertEqual(config.charger()["enceinte"], ordinateur.PC)
+        self.attendre(lambda: self.assistant.dire.called)  # lecture des états à l'ouverture
+        self.assistant.dire.reset_mock()
+        pc = l["recherche"]
+        pc.ecrire("fip")
+        pc._premier()
+        self.attendre(lambda: "Lecture : FIP" in self.messages)
+        self.assertEqual(self.pc.commander.call_args.args[:2], (ordinateur.PC, "ecouter"))
+        self.assertEqual(self.pc.commander.call_args.args[2]["url"], ecoute.RADIOS["FIP"])
+        station = {"name": "Nostalgie Belgique", "url_resolved": "https://x.test/n", "codec": "MP3", "countrycode": "BE"}
+        self.annuaire.return_value = [{**station, "name": "Nostalgie Vlaanderen"}, station]
+        pc._agir("lancer", annuaires._radio("Nostalgie"))
+        self.attendre(lambda: "Lecture : Nostalgie Belgique" in self.messages)
+        self.annuaire.return_value = {}
+        titre = {**annuaires._choix("titre", "Together (Live)", ident=1), "artiste": "Rick Astley", "artiste_id": 2}
+        pc.choisir("Musique")
+        pc.ecrire("L'été & moi")
+        with patch("webbrowser.open") as ouvrir:
+            for agir, adresse in (
+                    (pc._premier, "https://music.youtube.com/search?q=L%27%C3%A9t%C3%A9%20%26%20moi"),
+                    (lambda: pc._agir("lancer", titre), "https://music.youtube.com/search?q=Together%20Rick%20Astley")):
+                ouvrir.reset_mock()
+                self.messages.clear()
+                agir()
+                self.attendre(lambda: any("dans ton navigateur" in m for m in self.messages))
+                ouvrir.assert_called_once_with(adresse)
+        self.pc.arreter.assert_called()  # la radio se tait
+        with patch.object(annuaires, "composer", return_value=[titre]):
+            pc._agir("lancer", recherche.PLAYLIST)  # pas d'enchaînement dans un navigateur : on choisit le titre
+            self.attendre(lambda: pc._emission)
+        self.assertEqual(self.f._playlists, {})
+        self.enceintes.commander.assert_not_called()
+        self.assistant.dire.assert_not_called()
+
+    def test_sortie_du_pc(self):
+        casque = ordinateur.decrire("c1", "Oreillette de casque (Corsair)")
+        self.pc.sorties.return_value = [ordinateur.WINDOWS, casque]
+        self.pc.choisir_sortie.side_effect = lambda s: setattr(self.pc, "sortie", s)
+        self.pc.reglages.side_effect = lambda: {"sortie": self.pc.sortie, "volume": 30}
+        self.f._aller("Son")
+        self.f._actualiser()
+        l = self.f._lignes[ordinateur.PC]
+        self.assertEqual(l["sortie"].cget("text"), "Sortie : Choix de Windows")
+        l["sortie"].invoke()
+        self.attendre(lambda: "Corsair" in self.cases(l["recherche"]))
+        l["recherche"]._agir("lancer", casque)
+        self.attendre(lambda: "Le son du PC sort sur Corsair." in self.messages)
+        self.assertIsNone(l["recherche"]._emission)
+        self.f._actualiser()
+        self.assertEqual(l["sortie"].cget("text"), "Sortie : Corsair")
+        self.assertEqual(config.charger()["pc"], {"sortie": casque, "volume": 30})
 
     def test_podcast_par_enceinte(self):
         salon, cuisine = (l["recherche"] for l in self.deux_enceintes())

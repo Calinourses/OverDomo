@@ -3,3 +3,11 @@ PyChromecast==14.1.1
 google-auth-oauthlib==1.6.0
 customtkinter==6.0.0
 pillow==13.0.0
+winrt-Windows.Devices.Enumeration==4!10.0.28000.3231
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Media==4!10.0.28000.3231
+winrt-Windows.Media.Core==4!10.0.28000.3231
+winrt-Windows.Media.Devices==4!10.0.28000.3231
+winrt-Windows.Media.Playback==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231

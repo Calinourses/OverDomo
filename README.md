@@ -1,6 +1,6 @@
 # OverDomo
 
-Pilote ta maison depuis ton PC : lumières et objets par Google Assistant, enceintes Google directement par le réseau local.
+Pilote ta maison depuis ton PC : lumières et objets par Google Assistant, enceintes Google directement par le réseau local. La radio et les podcasts s'écoutent aussi sur le PC.
 
 ## Installer
 
@@ -34,7 +34,7 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 
 Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suivant** affiche les autres tuiles.
 
-- **Son** : choisis une enceinte en haut, puis règle le volume, la lecture et l'arrêt automatique. En dessous, cherche une radio, un podcast ou une musique. **Toutes** lance la même radio ou le même podcast partout, ou arrête tout.
+- **Son** : choisis une enceinte ou **Mon PC** en haut, puis règle le volume, la lecture et l'arrêt automatique. En dessous, cherche une radio, un podcast ou une musique. **Toutes** lance la même radio ou le même podcast partout, ou arrête tout.
 - **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce, et celui du haut toutes les lampes : il éteint tout si au moins une est allumée ; la flèche **›** montre ses lampes, et la flèche d'une lampe ouvre sa roue des couleurs, sa luminosité et son blanc. **Couleurs de la pièce** règle toutes les lampes allumées à la fois. Google n'accepte que des noms de couleurs : OverDomo envoie la teinte la plus proche parmi 36, ou parmi 8 si Google ne comprend pas le nom de la lampe en anglais.
 - **Autres** : climatiseurs, télévisions et prises. La flèche **›** ouvre les réglages d'un climatiseur ou d'une télévision.
 - **Réglages** : thème, image du menu, liste des appareils, vérification vocale et mises à jour.
@@ -45,7 +45,7 @@ L'interrupteur change dès le clic, sans attendre Google. La lampe suit environ 
 
 ## Radio, podcast, musique
 
-Dans **Son**, choisis **Radio**, **Podcast** ou **Musique**. Chaque catégorie a sa recherche, ses favoris et ses propositions, communs à toutes les enceintes.
+Dans **Son**, choisis **Radio**, **Podcast** ou **Musique**. Chaque catégorie a sa recherche, ses favoris et ses propositions, communs à toutes les enceintes et au PC.
 
 - **Chercher** : écris quelques lettres, ou un style comme « rock » ou « histoire ». Les résultats suivent chaque lettre, et Entrée lance le premier.
 - **Garder** : l'étoile ajoute aux favoris. Efface la recherche (Échap) pour les retrouver.
@@ -60,6 +60,15 @@ Dans **Musique**, dès qu'un artiste ou un titre est en favori, **Ma playlist** 
 Google ne lance qu'un titre à la fois : OverDomo demande chaque titre à la fin du précédent, et doit donc rester ouvert. Sans YouTube Music Premium, ou Spotify Premium, sur le compte connecté, Google joue une station du même style à la place du titre.
 
 **Toutes** n'a pas de musique, car Google ne la lance que sur une enceinte à la fois.
+
+### Écouter sur le PC
+
+Choisis **Mon PC** à côté de tes enceintes. OverDomo retient ce choix.
+
+- **Radio et podcast** : OverDomo les lit lui-même, sans passer par Google. Il doit donc rester ouvert.
+- **Sortie** : ce bouton montre tes casques, haut-parleurs et autres sorties audio. Le son change de sortie sans attendre, même pendant une écoute. **Choix de Windows** suit la sortie habituelle du PC. Si la sortie choisie ne répond pas, par exemple un casque éteint, OverDomo garde la précédente et le signale.
+- **Volume** : il règle seulement le son d'OverDomo, pas celui des autres programmes.
+- **Musique** : un clic ouvre la recherche de l'artiste ou du titre sur YouTube Music ou Spotify, dans ton navigateur, où tu lances la lecture. Ces services ne laissent pas un autre programme jouer leur musique. Le navigateur utilise son propre compte et sa propre sortie audio : le bouton **Sortie** ne le concerne pas.
 
 ## Ranger, renommer, changer de pièce
 

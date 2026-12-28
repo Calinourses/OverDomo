@@ -14,6 +14,7 @@ import customtkinter as ctk
 from . import VERSION, OverDomoError, annuaires, config, ecoute, systeme
 from . import appareils as ap
 from . import dessin
+from .ordinateur import PC
 from .playlist import ECHEC, SUIVANT, Playlist
 from .recherche import Recherche
 from .themes import DEFAUT, THEMES
@@ -22,7 +23,7 @@ ICONE = Path(__file__).with_name("icone.ico")
 ETATS = {"PLAYING": "Lecture", "PAUSED": "En pause", "BUFFERING": "Chargement"}
 POLICE = dessin.POLICE
 PAGES = {  # onglet : icône, sous-titre
-    "Son": (dessin.SON, "Enceintes, radios, podcasts et musique"),
+    "Son": (dessin.SON, "Radios, podcasts et musique, sur tes enceintes ou ton PC"),
     "Lumière": (dessin.LAMPE, "Lampes de la maison, pièce par pièce"),
     "Autres": (dessin.PRISE, "Climatiseurs, télévisions et prises"),
     "Réglages": (dessin.REGLER, "Apparence, compte et appareils"),
@@ -81,9 +82,9 @@ class Curseur(ctk.CTkSlider):
 
 
 class Fenetre(ctk.CTk):
-    def __init__(self, assistant, enceintes, maj):
+    def __init__(self, assistant, enceintes, pc, maj):
         super().__init__()
-        self.assistant, self.enceintes, self.maj = assistant, enceintes, maj
+        self.assistant, self.enceintes, self.pc, self.maj = assistant, enceintes, pc, maj
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
@@ -97,7 +98,7 @@ class Fenetre(ctk.CTk):
         # Contenu de l'onglet : pièce (nom), appareil (dict), ou page à part (tuple : son nom, puis ses paramètres).
         self._vue, self._rangement = None, False  # rangement : les tuiles se déplacent à la souris
         self._feuillet, self._place, self._redessin = 0, (3, 5), None
-        self._enceinte = None  # enceinte choisie dans l'onglet Son
+        self._enceinte = config.charger()["enceinte"]  # enceinte choisie dans l'onglet Son, ou PC
         self._nouveaux = None  # (phrase, comptes) si des appareils sont apparus
         self._minuteurs = {}  # enceinte : heure de l'arrêt automatique
         self.playlist, self._playlists = None, {}  # la dernière composée, et celles en cours par enceinte
@@ -344,7 +345,6 @@ class Fenetre(ctk.CTk):
             self.c_tuiles = self._ligne(page)
             self.l_recherche = self._texte(
                 page, "Recherche en cours… Le PC doit être sur le même réseau que l'enceinte.", self.t.pale)
-            self.l_recherche.pack(fill="x", pady=12)
             self.c_panneau = ctk.CTkFrame(page, fg_color="transparent")
             self.c_panneau.pack(fill="both", expand=True, pady=(12, 0))
             self.l_absentes = self._texte(page, couleur=self.t.pale, taille=12)
@@ -359,6 +359,10 @@ class Fenetre(ctk.CTk):
 
     def _choisir_enceinte(self, ident):
         self._enceinte = ident
+        config.enregistrer({**config.charger(), "enceinte": ident})
+        self._montrer_choisie(ident)
+
+    def _montrer_choisie(self, ident):
         for i, l in self._lignes.items():
             l["tuile"].montrer(choisie=i == ident)
             self._montrer(l["panneau"], i == ident, fill="both", expand=True)
@@ -368,17 +372,18 @@ class Fenetre(ctk.CTk):
         self._lignes[ident] = l
 
     def _ranger_enceintes(self):
-        """Tuiles côte à côte, « Toutes » en dernier dès qu'il y a deux enceintes."""
-        idents = [i for i in self._lignes if i != TOUTES]
+        """Tuiles côte à côte : les enceintes, « Toutes » dès qu'il y en a deux, puis le PC."""
+        idents = [i for i in self._lignes if i not in (TOUTES, PC)]
         if len(idents) > 1:
             if TOUTES not in self._lignes:
                 self._creer_toutes()
             idents.append(TOUTES)
+        idents.append(PC)
         colonnes = min(len(idents), 4)
         self.c_tuiles.grid_columnconfigure(tuple(range(colonnes)), weight=1, uniform="enceintes")
         for n, i in enumerate(idents):
             self._lignes[i]["tuile"].grid(row=n // colonnes, column=n % colonnes, sticky="ew", padx=(0, 8), pady=(0, 6))
-        self._choisir_enceinte(self._enceinte if self._enceinte in self._lignes else idents[0])
+        self._montrer_choisie(self._enceinte if self._enceinte in self._lignes else idents[0])
 
     def _creer_toutes(self):
         cadre, p = self._panneau(self.c_panneau)
@@ -393,8 +398,8 @@ class Fenetre(ctk.CTk):
 
     # --- Favoris et propositions, communs à toutes les enceintes ---
 
-    def _chercher(self, parent, lancer, enchainer, enceinte=None):
-        recherche = Recherche(parent, self, lancer, enchainer, enceinte)
+    def _chercher(self, parent, lancer, enchainer, enceinte=None, ouvrir=None):
+        recherche = Recherche(parent, self, lancer, enchainer, enceinte, ouvrir)
         recherche.pack(side="bottom", fill="both", expand=True, pady=(12, 0))  # sous les commandes, affichées plus tard
         self._recherches.append(recherche)
         return recherche
@@ -459,9 +464,13 @@ class Fenetre(ctk.CTk):
         reste.pack(side="right", anchor="n", pady=3)
         textes = ctk.CTkFrame(haut, fg_color="transparent")
         textes.pack(side="left", fill="x", expand=True)
-        l = {"nom": self._texte(textes, gras=True, taille=16), "infos": self._texte(textes, couleur=t.pale), "voyant": voyant,
+        titre = self._ligne(textes)
+        l = {"nom": self._texte(titre, gras=True, taille=16), "infos": self._texte(textes, couleur=t.pale), "voyant": voyant,
              "panneau": exterieur, "minuteur": minuteur, "reste": reste}
-        l["nom"].pack(fill="x")
+        l["nom"].pack(side="left")
+        if ident == PC:
+            l["sortie"] = self._bouton(titre, "Sortie", lambda: l["recherche"].choisir_sortie())
+            l["sortie"].pack(side="left", padx=(16, 0))
         l["infos"].configure(justify="left")
         l["infos"].pack(fill="x")
         # Un long titre passe à la ligne au lieu d'être coupé.
@@ -474,7 +483,8 @@ class Fenetre(ctk.CTk):
                 self._playlists.pop(ident, None)
             elif action in ("suivant", "precedent") and ident in self._playlists:
                 return self._avancer(ident, 1 if action == "suivant" else -1, bouton)
-            self.tache(lambda: self.enceintes.commander(ident, action, valeur), bouton)
+            self.tache(lambda: self._piloter(ident, action, valeur), bouton,
+                       lambda _: ident == PC and action == "volume" and self._retenir_pc())
 
         l["volume"] = self._curseur(bas, lambda v: commande(None, "volume", v))
         self._texte(bas, "Volume", t.pale).pack(side="left", padx=(0, 6))
@@ -503,14 +513,33 @@ class Fenetre(ctk.CTk):
         l["temps"], l["playlist"] = self._texte(lecture, couleur=self.t.pale), self._texte(lecture, couleur=self.t.titre)
 
         l["recherche"] = self._chercher(
-            cadre, lambda media: self.enceintes.commander(ident, "ecouter", media),
-            lambda titres, rang=0: self._enchainer(ident, titres, rang), lambda: l["nom_exact"])
-        self._ajouter_tuile(l, ident, dessin.SON, "")
+            cadre, lambda media: self._piloter(ident, "ecouter", media),
+            lambda titres, rang=0: self._enchainer(ident, titres, rang),
+            **{"ouvrir": self._ouvrir_musique} if ident == PC else {"enceinte": lambda: l["nom_exact"]})
+        self._ajouter_tuile(l, ident, dessin.PC if ident == PC else dessin.SON, "")
+
+    def _piloter(self, ident, action, valeur=None):
+        (self.pc if ident == PC else self.enceintes).commander(ident, action, valeur)
+
+    # --- Mon PC ---
+
+    def _ouvrir_musique(self, texte, artiste):
+        self.pc.arreter()  # sinon, les deux se mélangent
+        webbrowser.open(ecoute.page_musique(texte, self.service, artiste))
+
+    def choisir_sortie(self, sortie):
+        self.dire(f"Je passe le son sur {sortie['nom']}…" if sortie["id"] else "Je suis le choix de Windows…")
+        self.tache(lambda: self.pc.choisir_sortie(sortie), fini=lambda _: (
+            self._retenir_pc(), self.dire(f"Le son du PC sort sur {sortie['nom']}." if sortie["id"]
+                                          else "Le son du PC suit le choix de Windows.")))
+
+    def _retenir_pc(self):
+        config.enregistrer({**config.charger(), "pc": self.pc.reglages()})
 
     def _programmer(self, ident, minutes):
         if minutes:
             self._minuteurs[ident] = time.time() + minutes * 60
-            self.dire("L'enceinte s'arrêtera toute seule, tant qu'OverDomo reste ouvert.")
+            self.dire("Le son s'arrêtera tout seul, tant qu'OverDomo reste ouvert.")
         else:
             self._minuteurs.pop(ident, None)
 
@@ -519,8 +548,7 @@ class Fenetre(ctk.CTk):
             if time.time() >= fin:
                 del self._minuteurs[ident]
                 self._playlists.pop(ident, None)
-                self.tache(lambda i=ident: self.enceintes.commander(i, "stop"),
-                           fini=lambda _: self.dire("Arrêt automatique de l'enceinte."))
+                self.tache(lambda i=ident: self._piloter(i, "stop"), fini=lambda _: self.dire("Arrêt automatique du son."))
 
     def _partout(self, action, valeur=None):
         """Même commande sur toutes les enceintes prêtes ; à appeler hors du fil graphique."""
@@ -617,9 +645,10 @@ class Fenetre(ctk.CTk):
         absentes = [a["nom"] for a in self._appareils if a["type"] == ap.ENCEINTE and a["nom"].lower() not in vues]
         self._ecrire(self.l_absentes, "Introuvable sur le réseau : " + ", ".join(absentes) if absentes else "")
         self._montrer(self.l_absentes, bool(absentes), before=self.c_tuiles, side="bottom", fill="x")
+        self._montrer(self.l_recherche, not enceintes, after=self.c_tuiles, fill="x", pady=(6, 0))
+        enceintes = [*enceintes, self.pc.etat()]
         nouvelles = [e["id"] for e in enceintes if e["id"] not in self._lignes]
         for ident in nouvelles:
-            self.l_recherche.pack_forget()
             self._creer_enceinte(ident)
         if nouvelles:
             self._ranger_enceintes()
@@ -629,6 +658,8 @@ class Fenetre(ctk.CTk):
             infos = (e["titre"] or etat) if etat else "Rien en cours de lecture"
             l["voyant"].montrer((etat or "Inactive").upper(), dessin.vert(self.t) if etat else self.t.pale)
             l["nom_exact"] = e["nom"] or ""
+            if e["id"] == PC:
+                self._ecrire(l["sortie"], "Sortie : " + court(self.pc.sortie["nom"], 34))
             self._ecrire(l["nom"], court(e["nom"] or "Enceinte", 30))
             self._ecrire(l["infos"], infos if e["pret"] else "Connexion…")
             l["tuile"].montrer(nom=e["nom"] or "Enceinte", allume=bool(etat), detail=(e["titre"] or etat) if etat else "Inactive")

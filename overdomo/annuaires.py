@@ -172,6 +172,16 @@ def _stations(**criteres) -> list[dict]:
     return uniques(sorted(trouvees, key=lambda c: c["pays"] not in _VOISINS.values()))
 
 
+def radio_directe(nom: str) -> dict:
+    """La même radio par son adresse, pour celles que Google lance sur une enceinte ; elles sont toutes belges."""
+    court = nom.removesuffix(" Belgique")
+    trouvees = _stations(name=court, countrycode="BE", limit=30)
+    if not trouvees:
+        raise OverDomoError(f"{nom} n'a pas d'adresse directe pour l'instant. Écoute-la sur une enceinte.")
+    voulues = [cle(_choix("radio", n)) for n in (court, f"{court} Belgique")]
+    return next((c for c in trouvees if cle(c) in voulues), trouvees[0])
+
+
 def _apple(adresse: str, **parametres) -> dict:
     return _lire(f"https://itunes.apple.com/{adresse}", country="FR", **parametres)
 
