@@ -56,18 +56,29 @@ def _adresse(jeton_identite: str | None) -> str:
 
 
 class Assistant:
-    def __init__(self, langue: str):
+    def __init__(self, langue: str, jeton: str = "token.json"):
         self.langue = langue
         self._places = threading.Semaphore(SIMULTANEES)
         self._acces = threading.Lock()  # une seule lecture ou un seul renouvellement du jeton à la fois
         self._connexion = threading.Lock()
         self._flux, self._annulee = None, False  # connexion en attente dans le navigateur
         self._identite, self._connexions = None, {}  # langue : (connexion ouverte, moment de sa dernière réponse)
-        self._jeton = config.DOSSIER / "token.json"
+        self._jeton = config.DOSSIER / jeton
         self.expire = False  # autorisation refusée par Google : il faut se reconnecter
 
     def connecte(self) -> bool:
         return self._jeton.exists() and not self.expire
+
+    def enregistre(self) -> bool:
+        """Vrai si un compte a été choisi, même si son autorisation a expiré."""
+        return self._jeton.exists()
+
+    def retirer(self) -> None:
+        """Oublie le compte sur ce PC."""
+        with self._acces:
+            self._jeton.unlink(missing_ok=True)
+        self._oublier()
+        self.expire = False
 
     def compte(self) -> str:
         """Adresse du compte Google connecté ; vide si elle n'est pas connue."""

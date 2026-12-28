@@ -33,6 +33,8 @@ ICONES = {ap.LUMIERE: dessin.LAMPE, ap.PRISE: dessin.PRISE, ap.CLIM: dessin.CLIM
 TOUTES = "toutes"
 SANS_MAISON = ("Le compte Google connecté n'a pas accès à ta maison. Invite-le dans l'application Google Home, puis accepte "
                "l'invitation avec lui.")
+SANS_ENCEINTES = ("Google ne répond pas avec le compte des enceintes. Vérifie dans l'application Google Home qu'il fait partie "
+                  "de la maison où elles sont.")
 LIMITE = "Google ne répond plus pour l'instant : trop de demandes en peu de temps. Réessaie plus tard."
 MINUTEURS = {"Jamais": 0, "15 min": 15, "30 min": 30, "1 heure": 60, "2 heures": 120}
 
@@ -83,9 +85,10 @@ class Curseur(ctk.CTkSlider):
 
 
 class Fenetre(ctk.CTk):
-    def __init__(self, assistant, enceintes, pc, maj):
+    def __init__(self, assistant, enceintes, pc, maj, son):
         super().__init__()
         self.assistant, self.enceintes, self.pc, self.maj = assistant, enceintes, pc, maj
+        self.son = son  # second compte Google, facultatif : celui qui lance la musique et les radios sur les enceintes
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
@@ -274,7 +277,7 @@ class Fenetre(ctk.CTk):
         self.c_google = self._cadre(self.avis, t.action)
         self.l_google = self._texte(self.c_google)
         self.l_google.pack(side="left", padx=12, pady=10)
-        self.b_google = self._bouton(self.c_google, "Connecter Google", self._connecter, True, width=140)
+        self.b_google = self._bouton(self.c_google, "Connecter Google", lambda: self._connecter(google=self._a_connecter()), True, width=140)
         self.b_google.pack(side="right", padx=12, pady=10)
         self.c_nouveaux = self._cadre(self.avis, t.actif)
         self.l_nouveaux = self._texte(self.c_nouveaux)
@@ -638,9 +641,11 @@ class Fenetre(ctk.CTk):
     # --- Actualisation ---
 
     def _actualiser(self):
-        self._montrer(self.c_google, not self.assistant.connecte())
+        a_connecter = self._a_connecter()
+        self._montrer(self.c_google, bool(a_connecter))
         self.entete.connexion(bool(self.assistant.connecte()))
-        self._ecrire(self.l_google, "L'autorisation Google a expiré. Reconnecte-toi pour piloter tes appareils."
+        self._ecrire(self.l_google, "L'autorisation Google du compte des enceintes a expiré. Reconnecte-le pour lancer ta musique."
+                     if a_connecter is self.son else "L'autorisation Google a expiré. Reconnecte-toi pour piloter tes appareils."
                      if self.assistant.expire else "Connecte Google pour piloter les lumières et objets.")
         maj = self.maj.disponible
         self._montrer(self.c_maj, bool(maj))
@@ -652,7 +657,7 @@ class Fenetre(ctk.CTk):
         if maj and self.b_maj.cget("state") == "normal":
             self._ecrire(self.l_maj, f"La version {maj['version']} est disponible.")
         # Un cadre vide garderait sinon sa dernière hauteur.
-        if self.assistant.connecte() and not maj and not self._nouveaux:
+        if not a_connecter and not maj and not self._nouveaux:
             self.avis.configure(height=1)
         self._surveiller_minuteurs()
         self._suivre_playlists()
@@ -1299,11 +1304,12 @@ class Fenetre(ctk.CTk):
         cadre.pack(fill="x")
 
         def reglage(titre, detail):
-            ligne = self._ligne(p, pady=7)
+            ligne = self._ligne(p, pady=5)
             textes = ctk.CTkFrame(ligne, fg_color="transparent")
             textes.pack(side="left", fill="x", expand=True)
-            self._texte(textes, titre, gras=True, taille=14).pack(fill="x")
-            self._texte(textes, detail, self.t.pale, taille=12).pack(fill="x")
+            for l in (self._texte(textes, titre, gras=True, taille=14), self._texte(textes, detail, self.t.pale, taille=12)):
+                l.configure(height=20)
+                l.pack(fill="x")
             return ligne
 
         menu = self._menu(reglage("Thème", "Couleurs de la fenêtre"), list(THEMES), self._changer_theme, 220)
@@ -1313,8 +1319,12 @@ class Fenetre(ctk.CTk):
         self._bouton(ligne, "Choisir", self._choisir_decor, width=106).pack(side="right")
         if (config.DOSSIER / "decor.png").exists():
             self._bouton(ligne, "Retirer", self._retirer_decor, width=106).pack(side="right", padx=(0, 8))
-        self._bouton(reglage("Compte Google", self._compte_google()), "Changer de compte" if self.assistant.connecte() else
-                     "Se connecter", lambda: self._ouvrir(("compte",)), width=220).pack(side="right")
+        self._bouton(reglage("Compte de la maison", f"Lumières et objets : {self._compte_google(self.assistant)}"),
+                     "Changer de compte" if self.assistant.connecte() else "Se connecter",
+                     lambda: self._ouvrir(("compte", self.assistant)), width=220).pack(side="right")
+        self._bouton(reglage("Compte des enceintes", f"Musique et radios : {self._compte_google(self.son)}"),
+                     "Changer ou retirer" if self.son.enregistre() else "Choisir un autre compte",
+                     lambda: self._ouvrir(("compte", self.son)), width=220).pack(side="right")
         b = self._bouton(reglage("YouTube Music sur le PC", "Ton compte Premium, pour écouter sur Mon PC sans publicité"),
                          "Ouvrir YouTube Music", lambda: self._connecter_youtube(b), width=220)
         b.pack(side="right")
@@ -1424,13 +1434,20 @@ class Fenetre(ctk.CTk):
                           "secondes, puis redémarre tout seul.", "Mettre à jour"):
             self._installer()
 
-    def _compte_google(self):
-        if not self.assistant.connecte():
-            return "Pas connecté"
-        return self.assistant.compte() or "Connecté"
+    def _compte_google(self, google):
+        if google is self.son and not google.enregistre():
+            return "le même que la maison"
+        if not google.connecte():
+            return "à reconnecter" if google.expire else "pas connecté"
+        return google.compte() or "connecté"
 
-    def _page_compte(self):
-        p, _ = self._formulaire("Compte Google", dessin.REGLER, None)
+    def _a_connecter(self):
+        """Le compte Google à connecter, ou None si tout va bien."""
+        return self.assistant if not self.assistant.connecte() else self.son if self.son.expire else None
+
+    def _page_compte(self, google):
+        maison = google is self.assistant
+        p, _ = self._formulaire("Compte de la maison" if maison else "Compte des enceintes", dessin.REGLER, None)
 
         def aide(texte, **pack):
             l = self._texte(p, texte, self.t.pale, taille=12)
@@ -1439,11 +1456,19 @@ class Fenetre(ctk.CTk):
 
         ligne = self._ligne(p, pady=(0, 4))
         self._texte(ligne, "Compte utilisé", self.t.pale).pack(side="left")
-        self._texte(ligne, self._compte_google(), gras=True).pack(side="left", padx=10)
+        self._texte(ligne, self._compte_google(google), gras=True).pack(side="left", padx=10)
+
+        def retirer():
+            google.retirer()
+            self.dire("Tes enceintes utilisent de nouveau le compte de la maison.")
+            self._aller(self._onglet)
+
+        if not maison and google.enregistre():
+            self._bouton(ligne, "Retirer ce compte", retirer, width=170).pack(side="right")
         ligne = self._ligne(p, pady=4)
         champ = self._entree(ligne, "Ton login : adresse e-mail du compte Google")
         connecter = self._bouton(ligne, "Se connecter", principal=True, width=130)
-        annuler = self._bouton(ligne, "Annuler", self.assistant.annuler, width=106)
+        annuler = self._bouton(ligne, "Annuler", google.annuler, width=106)
         annuler.pack(side="right", padx=(8, 0))
         connecter.pack(side="right", padx=(8, 0))
         champ.pack(side="left", fill="x", expand=True)
@@ -1453,15 +1478,18 @@ class Fenetre(ctk.CTk):
             if adresse and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", adresse):
                 return self.dire("Cette adresse e-mail n'est pas complète.", erreur=True)
             if connecter.cget("state") == "normal":
-                self._connecter(adresse, connecter)
+                self._connecter(adresse, connecter, google)
 
         connecter.configure(command=lancer)
         champ.bind("<Return>", lancer)
         aide("Ton mot de passe se tape ensuite sur la page de Google, qui s'ouvre dans ton navigateur. OverDomo ne le voit "
-             "jamais, et ton compte actuel reste connecté tant que le nouveau n'est pas accepté.", pady=(4, 14))
+             "jamais, et ton compte actuel reste connecté tant que le nouveau n'est pas accepté." + (
+                 "" if maison else " Ce compte lance seulement la musique et les radios sur tes enceintes ; les lumières et les "
+                                   "objets gardent celui de la maison."), pady=(4, 14))
         self._texte(p, "Pour utiliser un autre compte", gras=True).pack(fill="x")
         for texte, bouton, adresse in (
-                ("1. Dans Google Home, invite-le dans ta maison, puis accepte l'invitation avec lui.", None, None),
+                ("1. Dans Google Home, invite-le dans ta maison, puis accepte l'invitation avec lui." if maison else
+                 "1. Dans Google Home, il doit faire partie de la maison où sont tes enceintes.", None, None),
                 ("2. Autorise-le chez Google : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
                  "https://console.cloud.google.com/auth/audience"),
                 ("3. Pour choisir un titre exact, il lui faut YouTube Music Premium.", "Voir ses abonnements",
@@ -1593,23 +1621,26 @@ class Fenetre(ctk.CTk):
 
         self.tache(lire, bouton, lambda _: bouton and self.dire("États à jour."))
 
-    def _insister(self, *demande):
+    def _insister(self, *demande, google=None):
         """Pour ce qui peut être répété sans risque : Google oublie parfois de répondre à une demande."""
-        return self.assistant.dire(*demande) or self.assistant.dire(*demande)
+        google = google or self.assistant
+        return google.dire(*demande) or google.dire(*demande)
 
-    def _verifier_silence(self, repond=False):
+    def _verifier_silence(self, repond=False, google=None):
         """Google se tait sans erreur quand sa limite est atteinte, ou quand le compte n'est pas dans la maison.
 
         Au-delà de la limite, il ne donne même plus l'heure.
         """
-        if not repond and not self._insister(ap.COMPTAGES["total"]):
-            raise OverDomoError(SANS_MAISON if self._insister("quelle heure est-il ?") else LIMITE)
+        if not repond and not self._insister(ap.COMPTAGES["total"], google=google):
+            raise OverDomoError(LIMITE if not self._insister("quelle heure est-il ?", google=google)
+                                else SANS_ENCEINTES if google is self.son else SANS_MAISON)
 
     def demander(self, phrase):
-        """Demande à ne pas répéter, comme lancer une écoute ; explique un silence. À appeler hors du fil graphique."""
-        reponse = self.assistant.dire(phrase)
+        """Lance une écoute sur une enceinte, sans jamais répéter ; explique un silence. À appeler hors du fil graphique."""
+        google = self.son if self.son.enregistre() else self.assistant
+        reponse = google.dire(phrase)
         if not reponse:
-            self._verifier_silence()
+            self._verifier_silence(google=google)
         return reponse
 
     # --- Nouveaux appareils ---
@@ -1735,16 +1766,21 @@ class Fenetre(ctk.CTk):
 
         self.tache(executer, None, lambda fait: self.dire("C'est fait.") if fait else None)
 
-    def _connecter(self, adresse="", bouton=None):
+    def _connecter(self, adresse="", bouton=None, google=None):
+        google = google or self.assistant
+
         def reussi(_):
-            compte = self.assistant.compte()
+            compte = google.compte()
+            if google is self.son:
+                self.dire(f"Tes enceintes utilisent maintenant {compte or 'ce compte'}.")
+                return self._aller(self._onglet)
             self.dire(f"Google est connecté avec {compte}." if compte else "Google est connecté.")
             self._lus.clear()
             self._aller(self._onglet)
             self._verifier_appareils()
 
         self.dire("Autorise OverDomo dans la page Google qui s'ouvre.")
-        self.tache(lambda: self.assistant.connecter(adresse), bouton or self.b_google, reussi)
+        self.tache(lambda: google.connecter(adresse), bouton or self.b_google, reussi)
 
     def _fenetre_import(self):
         f = ctk.CTkToplevel(self, fg_color=self.t.fond)

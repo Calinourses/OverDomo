@@ -97,6 +97,18 @@ class TestAssistant(unittest.TestCase):
                 renouveler.assert_called_once()
             self.assertEqual(a.compte(), compte)
 
+    def test_deux_comptes(self):
+        maison, son = Assistant("fr-FR"), Assistant("fr-FR", "token_enceintes.json")
+        self.addCleanup(maison._jeton.unlink, missing_ok=True)
+        for a, compte in ((maison, "maison@exemple.test"), (son, "son@exemple.test")):
+            self.assertFalse(a.enregistre())
+            config.ecrire(a._jeton, json.dumps({"account": compte}))
+        self.assertEqual((maison.compte(), son.compte()), ("maison@exemple.test", "son@exemple.test"))
+        son.expire = True
+        self.assertEqual((son.connecte(), son.enregistre()), (False, True))
+        son.retirer()
+        self.assertEqual((son.enregistre(), son.expire, maison.compte()), (False, False, "maison@exemple.test"))
+
     def test_connexion_annulee(self):
         """Le vrai serveur local attend la réponse de Google ; Annuler le libère et garde le compte actuel."""
         a = Assistant("fr-FR")
@@ -804,7 +816,9 @@ class TestFenetre(unittest.TestCase):
         self.pc = MagicMock(sortie=ordinateur.WINDOWS)
         self.pc.etat.return_value = Ordinateur({}, MagicMock(active=False)).etat()
         self.pc.reglages.return_value = {"sortie": ordinateur.WINDOWS, "volume": 50}
-        self.f = Fenetre(self.assistant, self.enceintes, self.pc, self.maj)
+        self.son = MagicMock(expire=False)
+        self.son.enregistre.return_value = self.son.connecte.return_value = False
+        self.f = Fenetre(self.assistant, self.enceintes, self.pc, self.maj, self.son)
         self.f.withdraw()
         self.messages, dire = [], self.f.dire
         self.f.dire = lambda texte, erreur=False: (self.messages.append(texte), dire(texte, erreur))[1]
@@ -1239,7 +1253,44 @@ class TestFenetre(unittest.TestCase):
         self.assistant.connecter.side_effect = lambda adresse: setattr(self.assistant.compte, "return_value", adresse)
         boutons["Se connecter"].invoke()
         self.attendre(lambda: "avec autre@exemple.test" in self.f.message.cget("text"))
-        self.assertIn("autre@exemple.test", [e.cget("text") for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkLabel)])
+        self.assertIn("Lumières et objets : autre@exemple.test", [e.cget("text") for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkLabel)])
+
+    def test_compte_des_enceintes(self):
+        """Un second compte lance la musique ; la maison garde le sien."""
+        def choisi(adresse=""):
+            self.son.enregistre.return_value = self.son.connecte.return_value = True
+            self.son.expire, self.son.compte.return_value = False, adresse or "premium@exemple.test"
+        def textes():
+            return " ".join(e.cget("text") for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkLabel))
+        self.assertEqual(self.f.demander("joue Kyo"), "D'accord")
+        self.son.dire.assert_not_called()  # sans second compte, celui de la maison sert à tout
+        self.f._aller("Réglages")
+        self.assertIn("Musique et radios : le même que la maison", textes())
+        dict(self.boutons(self.f.page))["Choisir un autre compte"].invoke()
+        next(e for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkEntry)).insert(0, "premium@exemple.test")
+        self.son.connecter.side_effect = choisi
+        dict(self.boutons(self.f.page))["Se connecter"].invoke()
+        self.attendre(lambda: "Tes enceintes utilisent maintenant premium@exemple.test." in self.messages)
+        self.assistant.connecter.assert_not_called()
+
+        self.assistant.dire.reset_mock()
+        self.son.dire.side_effect = lambda q, *_: {"joue Kyo": "Voici Kyo", "quelle heure est-il ?": "20:24"}.get(q, "")
+        self.assertEqual(self.f.demander("joue Kyo"), "Voici Kyo")
+        with self.assertRaisesRegex(OverDomoError, "compte des enceintes"):
+            self.f.demander("joue Orelsan")
+        self.assistant.dire.assert_not_called()
+
+        self.son.connecte.return_value, self.son.expire = False, True
+        self.f._actualiser()
+        self.assertIn("compte des enceintes a expiré", self.f.l_google.cget("text"))
+        self.f.b_google.invoke()
+        self.attendre(lambda: self.son.connecter.call_count == 2 and not self.f._a_connecter())
+        self.assistant.connecter.assert_not_called()
+        self.son.retirer.side_effect = lambda: setattr(self.son.enregistre, "return_value", False)
+        self.f._aller("Réglages")
+        dict(self.boutons(self.f.page))["Changer ou retirer"].invoke()
+        dict(self.boutons(self.f.page))["Retirer ce compte"].invoke()
+        self.assertEqual(self.f._compte_google(self.son), "le même que la maison")
 
     def test_nouvel_appareil(self):
         self.reponses.update({ap.COMPTAGES["total"]: "5 appareils sont éteints", ap.COMPTAGES[ap.PRISE]: "1 prise est allumée"})
@@ -1643,7 +1694,7 @@ class TestFenetre(unittest.TestCase):
             cuisine.ecrire(ecrit)
             cuisine._agir("lancer", self.cases(cuisine)[case]["valeur"])
             self.attendre(lambda: self.f.message.cget("text") == f"Je lance {case}")
-            self.assistant.dire.assert_called_with(dit)
+            self.assistant.dire.assert_any_call(dit)  # des états peuvent être lus en même temps
         self.enceintes.commander.assert_not_called()
 
     def test_theme_change_pendant_le_chargement(self):

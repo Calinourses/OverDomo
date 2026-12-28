@@ -28,7 +28,11 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 
 ### Changer de compte
 
-**Réglages**, puis **Changer de compte** : écris l'adresse du compte, puis tape son mot de passe sur la page de Google. OverDomo ne voit jamais ce mot de passe. Le nouveau compte doit faire partie de la maison : invite-le dans l'application Google Home, puis accepte l'invitation avec lui. Sinon, Google ne répond à aucune question sur tes appareils, et OverDomo l'indique. Si l'application est restée en mode test, ajoute aussi son adresse dans **Audience**, **Utilisateurs tests**.
+**Réglages**, **Compte de la maison**, puis **Changer de compte** : écris l'adresse du compte, puis tape son mot de passe sur la page de Google. OverDomo ne voit jamais ce mot de passe. Le nouveau compte doit faire partie de la maison : invite-le dans l'application Google Home, puis accepte l'invitation avec lui. Sinon, Google ne répond à aucune question sur tes appareils, et OverDomo l'indique. Si l'application est restée en mode test, ajoute aussi son adresse dans **Audience**, **Utilisateurs tests**.
+
+### Un autre compte pour les enceintes
+
+Si ton abonnement YouTube Music Premium est sur un autre compte que celui de la maison, va dans **Réglages**, **Compte des enceintes**, puis **Choisir un autre compte**. Ce compte lance seulement la musique et les radios demandées à Google sur tes enceintes ; les lumières et les objets gardent celui de la maison. Il doit faire partie de la maison où sont les enceintes, et des **Utilisateurs tests** si l'application est restée en mode test. **Retirer ce compte** revient à un seul compte pour tout.
 
 ## Les onglets
 
@@ -138,7 +142,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 - Les états sont lus au démarrage et avec **Actualiser**, pas en continu : Google limite le nombre de demandes par jour. Au-delà, il cesse de répondre un moment, et OverDomo le signale.
 - Google ne dit pas quelles lampes gèrent l'intensité ou la couleur : les réglages sont proposés pour toutes.
 - Alarmes, égaliseur, Bluetooth et Ne pas déranger des enceintes restent réservés à l'application Google Home.
-- Sans abonnement Premium, Spotify et YouTube Music jouent une station dans le style du titre ou de l'artiste demandé, pas forcément le titre exact. Pour YouTube Music, l'abonnement doit être actif sur le compte Google connecté à OverDomo. Spotify doit être associé dans l'application Google Home.
+- Sans abonnement Premium, Spotify et YouTube Music jouent une station dans le style du titre ou de l'artiste demandé, pas forcément le titre exact. Pour YouTube Music, l'abonnement doit être actif sur le compte utilisé pour les enceintes. Spotify doit être associé dans l'application Google Home.
 - Une radio absente de la liste est lancée par Google, avec Radioplayer ou TuneIn (parfois après une publicité). Les podcasts sont lus directement depuis leur flux public : par cette API, Google n'a pas voulu les lancer avec Spotify.
 - Les routines ne se lancent pas par cette API.
 - Google remplace l'Assistant par Gemini. Aucune date d'arrêt n'a été trouvée pour cette API en décembre 2026, mais elle pourrait fermer.
@@ -147,7 +151,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 Ce que tu écris dans la recherche, les styles de tes favoris et tes artistes favoris sont envoyés à des annuaires publics, sans compte ni nom : Radio Browser pour les radios, Apple pour les podcasts, Deezer pour la musique.
 
-Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La connexion à YouTube Music y est aussi, dans le dossier `youtube`. La désinstallation ne les supprime pas. Ne partage ni `token.json` ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
+Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La connexion à YouTube Music y est aussi, dans le dossier `youtube`. La désinstallation ne les supprime pas. Ne partage ni `token.json`, ni `token_enceintes.json`, ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
 
 ## Tests
 

@@ -39,9 +39,11 @@ def ouvrir(assistant: Assistant) -> None:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(IDENTITE)
     from .fenetre import Fenetre
 
-    threading.Thread(target=assistant.prechauffer, daemon=True).start()
+    son = Assistant(assistant.langue, "token_enceintes.json")
+    for google in (assistant, son):
+        threading.Thread(target=google.prechauffer, daemon=True).start()
     enceintes, pc, maj = Enceintes(), Ordinateur(config.charger()["pc"], YouTube(config.DOSSIER / "youtube")), MisesAJour()
-    fenetre = Fenetre(assistant, enceintes, pc, maj)
+    fenetre = Fenetre(assistant, enceintes, pc, maj, son)
     enceintes.demarrer()
     maj.demarrer()
     try:
@@ -51,6 +53,7 @@ def ouvrir(assistant: Assistant) -> None:
         pc.arreter()
         enceintes.arreter()
         assistant.fermer()
+        son.fermer()
 
 
 def main() -> None:
