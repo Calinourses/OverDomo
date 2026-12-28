@@ -2,15 +2,20 @@
 
   Compiler.bat             compile
   Compiler.bat --publier --notes "Ce qui change"   compile puis publie la version sur GitHub
+
+La version est la date de fabrication (2026.12.28.1534), écrite dans overdomo/__init__.py. Sur GitHub, elle
+s'écrit en trois nombres (2026.1228.1534) : voir misesajour.publiee.
 """
 
 import argparse
 import base64
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization as ser
@@ -18,10 +23,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 PROJET = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJET))
-from overdomo import VERSION, misesajour  # noqa: E402
+import overdomo  # noqa: E402
+from overdomo import misesajour  # noqa: E402
 
 DEV = Path(os.environ.get("OVERDOMO_DEV") or Path.home() / ".overdomo-dev")
 CLE = DEV / "cle_signature.pem"
+FICHE = PROJET / "overdomo/__init__.py"
 
 
 def cle_privee() -> Ed25519PrivateKey:
@@ -32,6 +39,18 @@ def cle_privee() -> Ed25519PrivateKey:
     if base64.b64encode(publique).decode() != misesajour.CLE_PUBLIQUE:
         sys.exit("La clé de signature ne correspond pas à celle du programme.")
     return cle
+
+
+def dater() -> None:
+    """La version devient la date et l'heure de maintenant."""
+    d = datetime.now()
+    overdomo.VERSION = f"{d.year}.{d.month}.{d.day}.{d.hour * 100 + d.minute}"
+    texte = FICHE.read_bytes()
+    FICHE.write_bytes(re.sub(rb'(?m)^VERSION = "[^"]*"', f'VERSION = "{overdomo.VERSION}"'.encode(), texte, count=1))
+
+
+def git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(PROJET), *args])
 
 
 def iscc() -> Path:
@@ -54,8 +73,11 @@ def main() -> None:
         p.error("une version d'essai ne se publie pas")
     if args.publier and not args.notes.strip():
         p.error("--publier demande --notes \"Ce qui change\"")
-    misesajour.numero(VERSION)
     cle, compilateur = cle_privee(), iscc()
+    if not (args.essai or args.garder_exe):
+        dater()
+    version = overdomo.VERSION
+    publiee = version if args.essai else misesajour.publiee(version)
 
     travail = DEV / "build"
     source = travail / "exe" / "OverDomo"
@@ -71,18 +93,21 @@ def main() -> None:
     sortie = travail / "essai" if args.essai else PROJET / "dist"
     # Assemblé en local, puis copié : le projet peut être sur un lecteur réseau.
     local = travail / "setup"
-    subprocess.run([str(compilateur), "/Qp", f"/DVersion={VERSION}", f"/DSource={source}", f"/DSortie={local}",
-                    *(["/DEssai"] if args.essai else []), str(PROJET / "outils/installateur.iss")], check=True)
+    subprocess.run([str(compilateur), "/Qp", f"/DVersion={version}", f"/DPubliee={publiee}", f"/DSource={source}",
+                    f"/DSortie={local}", *(["/DEssai"] if args.essai else []), str(PROJET / "outils/installateur.iss")], check=True)
     sortie.mkdir(parents=True, exist_ok=True)
-    setup = Path(shutil.copy2(local / f"OverDomo-Setup-{VERSION}.exe", sortie))
+    setup = Path(shutil.copy2(local / f"OverDomo-Setup-{publiee}.exe", sortie))
     empreinte = hashlib.sha256(setup.read_bytes()).hexdigest()
     signature = setup.with_name(setup.name + ".sig")
-    signature.write_bytes(base64.b64encode(cle.sign(misesajour.message_signe(VERSION, empreinte))))
+    signature.write_bytes(base64.b64encode(cle.sign(misesajour.message_signe(publiee, empreinte))))
     print(f"Installateur prêt : {setup} ({setup.stat().st_size / 1e6:.0f} Mo)")
 
     if args.publier:
-        subprocess.run(["gh", "release", "create", f"v{VERSION}", str(setup), str(signature),
-                        "--repo", misesajour.DEPOT, "--title", f"OverDomo {VERSION}", "--notes", args.notes], check=True)
+        if git("diff", "--quiet", "HEAD", "--", str(FICHE)).returncode:
+            git("commit", "-q", "-m", f"Version {version}", "--", str(FICHE)).check_returncode()
+        git("push", "-q").check_returncode()
+        subprocess.run(["gh", "release", "create", f"v{publiee}", str(setup), str(signature),
+                        "--repo", misesajour.DEPOT, "--title", f"OverDomo {version}", "--notes", args.notes], check=True)
 
 
 if __name__ == "__main__":

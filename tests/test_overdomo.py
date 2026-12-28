@@ -301,6 +301,18 @@ class TestMisesAJour(unittest.TestCase):
 
     def test_deja_a_jour(self):
         self.assertIsNone(self.preparer("0.1.0").verifier())
+        with patch.object(misesajour, "VERSION", "2026.12.28.905"):
+            self.assertIsNone(self.preparer("2026.1228.905").verifier())
+            self.assertIsNone(self.preparer("2026.1227.2359").verifier())
+
+    def test_version_par_date(self):
+        """Publiée en trois nombres, pour les OverDomo d'avant ; montrée en quatre."""
+        self.assertEqual(misesajour.publiee("2026.12.28.905"), "2026.1228.905")
+        self.assertEqual(misesajour.publiee("2027.1.5.7"), "2027.105.7")
+        with patch.object(misesajour, "VERSION", "2026.12.28.905"):
+            m = self.preparer("2027.105.7")
+            self.assertEqual(m.verifier(), "2027.1.5.7")
+            self.assertEqual(m.telecharger().read_bytes(), b"setup")
 
     def test_notes(self):
         self.assertEqual(misesajour.notes("Du neuf\n\n**Full Changelog**: https://x.test/compare"), "Du neuf")

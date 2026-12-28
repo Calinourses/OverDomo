@@ -1,4 +1,4 @@
-; Compilé par outils/compiler.py, qui fournit Version, Source et Sortie.
+; Compilé par outils/compiler.py, qui fournit Version, Publiee, Source et Sortie.
 #ifdef Essai
   #define Nom "OverDomo Essai"
 #else
@@ -23,7 +23,7 @@ DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#Sortie}
-OutputBaseFilename=OverDomo-Setup-{#Version}
+OutputBaseFilename=OverDomo-Setup-{#Publiee}
 SetupIconFile=..\overdomo\icone.ico
 UninstallDisplayIcon={app}\OverDomo.exe
 Compression=lzma2

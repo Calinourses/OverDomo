@@ -33,9 +33,17 @@ class Injoignable(OverDomoError):
 
 
 def numero(version: str) -> tuple[int, ...]:
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    """Pour comparer : « 2026.12.28.1534 » et sa forme publiée « 2026.1228.1534 » donnent le même numéro."""
+    if not re.fullmatch(r"\d+(\.\d+){2,3}", version):
         raise OverDomoError(f"Numéro de version invalide : {version}")
-    return tuple(int(n) for n in version.split("."))
+    n = tuple(int(n) for n in version.split("."))
+    return (n[0], *divmod(n[1], 100), n[2]) if len(n) == 3 and n[0] >= 2000 else n
+
+
+def publiee(version: str) -> str:
+    """Forme publiée, en trois nombres : les OverDomo jusqu'à la 1.14.0 refusent toute autre écriture."""
+    annee, mois, jour, heure = numero(version)
+    return f"{annee}.{mois * 100 + jour}.{heure}"
 
 
 def notes(texte: str | None) -> str:
@@ -55,7 +63,7 @@ def _ouvrir(url: str):
 
 class MisesAJour:
     def __init__(self):
-        self.disponible = None  # {"version", "notes", "exe", "sig", "proposer" : trouvée au démarrage}
+        self.disponible = None  # {"version", "publiee", "notes", "exe", "sig", "proposer" : trouvée au démarrage}
         self._verrou = threading.Lock()
         self._arret = threading.Event()
         self._dossier = config.DOSSIER / "maj"
@@ -108,9 +116,10 @@ class MisesAJour:
         nom = f"OverDomo-Setup-{version}.exe"
         if nom not in fichiers or nom + ".sig" not in fichiers:
             raise OverDomoError(f"La version {version} est incomplète sur GitHub.")
-        self.disponible = {"version": version, "notes": notes(publication.get("body")), "exe": fichiers[nom],
-                           "sig": fichiers[nom + ".sig"], "proposer": proposer}
-        return version
+        lisible = ".".join(map(str, numero(version)))
+        self.disponible = {"version": lisible, "publiee": version, "notes": notes(publication.get("body")),
+                           "exe": fichiers[nom], "sig": fichiers[nom + ".sig"], "proposer": proposer}
+        return lisible
 
     def telecharger(self):
         """Télécharge et vérifie l'installateur ; renvoie son chemin."""
@@ -118,7 +127,7 @@ class MisesAJour:
         if not maj:
             raise OverDomoError("OverDomo est déjà à jour.")
         self._dossier.mkdir(parents=True, exist_ok=True)
-        chemin = self._dossier / f"OverDomo-Setup-{maj['version']}.exe"
+        chemin = self._dossier / f"OverDomo-Setup-{maj['publiee']}.exe"
         partiel = chemin.with_suffix(".partiel")
         empreinte, taille = hashlib.sha256(), 0
         try:
@@ -132,7 +141,7 @@ class MisesAJour:
                     empreinte.update(bloc)
                     f.write(bloc)
             Ed25519PublicKey.from_public_bytes(base64.b64decode(CLE_PUBLIQUE)).verify(
-                signature, message_signe(maj["version"], empreinte.hexdigest()))
+                signature, message_signe(maj["publiee"], empreinte.hexdigest()))
             partiel.replace(chemin)
         except InvalidSignature as e:
             raise OverDomoError("Mise à jour refusée : sa signature n'est pas valide.") from e

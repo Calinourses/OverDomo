@@ -10,7 +10,7 @@ from tkinter import font as polices
 import customtkinter as ctk
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageTk
 
-from . import config, medaillon
+from . import VERSION, config, medaillon
 
 POLICE, ICONES = "Segoe UI", "Segoe MDL2 Assets"
 SON, LAMPE, ROUAGE, TELE, MAISON = "\ue767", "\uea80", "\ue713", "\ue7f4", "\ue80f"
@@ -804,6 +804,7 @@ class Barre(_Toile):
         debut = (w - gras.measure("OverDomo")) / 2
         self.create_text(debut, 86 * s, text="Over", anchor="w", font=gras, fill=t.texte, tags="dessin")
         self.create_text(debut + gras.measure("Over"), 86 * s, text="Domo", anchor="w", font=gras, fill=t.titre, tags="dessin")
+        self.create_text(w / 2, 110 * s, text=f"version {VERSION}", font=self.police(11), fill=t.pale, tags="dessin")
         self._images = []
         for i, (nom, icone) in enumerate(self._onglets.items()):
             y, choisi = (128 + 50 * i) * s, nom == self._choisi

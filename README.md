@@ -103,9 +103,10 @@ OverDomo cherche une nouvelle version au démarrage (GitHub injoignable : nouvel
 
 ### Publier une nouvelle version
 
-1. Change `VERSION` dans `overdomo/__init__.py`, par exemple `1.1.0`.
-2. Enregistre les changements avec git et envoie-les sur GitHub.
-3. Lance `.\Compiler.bat --publier --notes "Ce qui change"`. Ces notes sont montrées dans OverDomo.
+1. Enregistre les changements avec git et envoie-les sur GitHub.
+2. Lance `.\Compiler.bat --publier --notes "Ce qui change"`. Ces notes sont montrées dans OverDomo.
+
+La version est la date de fabrication, comme `2026.12.28.1534` : le script l'écrit lui-même. Sur GitHub, elle s'écrit en trois nombres (`v2026.1228.1534`), car les OverDomo jusqu'à la 1.14.0 ne lisent que cette forme.
 
 Le dépôt GitHub doit exister, contenir au moins un commit et être public. Sans `--publier`, le script compile seulement, dans `dist`. Il demande Python et Inno Setup 6.
 
