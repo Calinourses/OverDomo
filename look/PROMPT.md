@@ -58,7 +58,7 @@ Thème par défaut : **Iron Man**. Les autres se choisissent dans les réglages,
 - Icône du programme de 42, centrée à 42 du haut. Son nom en gras 23, centré à 86 : « Over » en Texte, la suite en Titre.
 - Onglets à partir de 128, un tous les 50 : bouton biseauté de 42 de haut, à 10 des bords ; icône de 19 centrée à 38 ; nom en 15 à partir de 62.
 - Onglet choisi : dégradé Action 90 % → 45 %, bord Action, icône et texte blancs, en gras. Survolé : Action 40 % → 20 %.
-- Dessous, si la place le permet : deux lignes brisées lumineuses (Action) et le réacteur rond au milieu (anneau de 10 segments Actif, cercles Titre, cœur blanc, halo).
+- Dessous, si la place le permet : deux lignes brisées lumineuses (Action) et le médaillon rond au milieu : les deux ours du logo dans une couronne de 10 segments (`overdomo/medaillon.py`, le même dans toute la gamme Over).
 
 **En-tête, 92 de haut**
 - Le Fond se teinte d'Action 35 % vers la droite, avec des lignes brisées lumineuses à droite et un trait de 1 en bas (Action 60 %).

@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 import unittest
+import winreg
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
@@ -25,7 +26,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
 
-from overdomo import OverDomoError, config, misesajour
+from overdomo import OverDomoError, config, misesajour, systeme
 from overdomo import appareils as ap
 from overdomo import annuaires, ecoute
 from overdomo.dessin import Bouton, Choix, Tuile
@@ -301,6 +302,20 @@ class TestMisesAJour(unittest.TestCase):
     def test_deja_a_jour(self):
         self.assertIsNone(self.preparer("0.1.0").verifier())
 
+    def test_notes(self):
+        self.assertEqual(misesajour.notes("Du neuf\n\n**Full Changelog**: https://x.test/compare"), "Du neuf")
+        self.assertEqual(misesajour.notes(None), "")
+
+    def test_essais_au_demarrage(self):
+        """GitHub injoignable : nouvel essai après 1 min puis 5 min ; une version trouvée est à proposer."""
+        m, attentes = self.preparer("99.0.0"), []
+        ouvrir, pannes = misesajour._ouvrir, [OSError("hors ligne"), OSError("hors ligne")]
+        with patch.object(misesajour, "_ouvrir", lambda u: (_ for _ in ()).throw(pannes.pop()) if pannes else ouvrir(u)), \
+                patch.object(m._arret, "wait", lambda s: attentes.append(s) or s == misesajour.INTERVALLE):
+            m._surveiller()
+        self.assertEqual(attentes, [0, 60, 300, misesajour.INTERVALLE])
+        self.assertTrue(m.disponible["proposer"])
+
     def test_fichier_modifie_ou_ancien_renomme(self):
         for options in ({"recu": b"pirate"}, {"signee": "1.0.0"}):
             m = self.preparer("99.0.1", **options)
@@ -527,6 +542,38 @@ class TestPlaylist(unittest.TestCase):
             self.p.demande({"titre": None, "position": None})
 
 
+class TestSysteme(unittest.TestCase):
+    def test_demarrage_avec_windows(self):
+        """Dans une clé d'essai du registre, retirée ensuite."""
+        base = r"Software\OverDomo-Essai"
+        with patch.object(systeme, "RUN", base + r"\Run"), patch.object(systeme, "ACCORD", base + r"\Accord"):
+            try:
+                self.assertFalse(systeme.avec_windows())
+                systeme.demarrer_avec_windows(True)
+                self.assertTrue(systeme.avec_windows())
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, systeme.ACCORD) as k:  # refusé dans Windows
+                    winreg.SetValueEx(k, systeme.NOM, 0, winreg.REG_BINARY, bytes([3]) + bytes(11))
+                self.assertFalse(systeme.avec_windows())
+                systeme.demarrer_avec_windows(True)
+                self.assertTrue(systeme.avec_windows())
+                systeme.demarrer_avec_windows(False)
+                self.assertFalse(systeme.avec_windows())
+            finally:
+                for cle in (r"\Run", r"\Accord", ""):
+                    try:
+                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, base + cle)
+                    except FileNotFoundError:
+                        pass
+
+    def test_refus_administrateur(self):
+        refus = OSError()
+        refus.winerror = 1223
+        with patch("os.startfile", side_effect=refus), patch.object(systeme, "demarrer_avec_windows") as run:
+            with self.assertRaisesRegex(OverDomoError, "accord"):
+                systeme.desinstaller()
+        run.assert_not_called()
+
+
 class TestFenetre(unittest.TestCase):
     def setUp(self):
         self.assistant, self.enceintes, self.maj = MagicMock(), MagicMock(), MagicMock(disponible=None)
@@ -592,6 +639,42 @@ class TestFenetre(unittest.TestCase):
         self.assertEqual(self.etat("Salon", "Divan"), "Éteint")  # montré sans attendre Google…
         self.attendre(lambda: "n'a pas pu éteindre : Divan" in self.f.message.cget("text"))
         self.assertEqual(self.etat("Salon", "Divan"), "Allumé")  # … puis corrigé quand il refuse
+
+    def test_page_systeme(self):
+        with patch.object(systeme, "installe", return_value=True), patch.object(systeme, "avec_windows", return_value=False), \
+                patch.object(systeme, "desinstaller") as desinstaller, patch.object(self.f, "_question", return_value=False) as question:
+            self.f._aller("Système")
+            boutons = dict(self.boutons(self.f.page))
+            self.maj.verifier.return_value = None
+            boutons["Rechercher une mise à jour"].invoke()
+            self.attendre(lambda: "à jour" in self.f.message.cget("text"))
+            boutons["Désinstaller OverDomo…"].invoke()
+            desinstaller.assert_not_called()
+            question.return_value = True
+            desinstaller.side_effect = OverDomoError("Windows n'a pas reçu ton accord.")
+            boutons["Désinstaller OverDomo…"].invoke()
+            self.assertTrue(self.f._ouverte())
+            self.assertIn("accord", self.messages[-1])
+            desinstaller.side_effect = None
+            boutons["Désinstaller OverDomo…"].invoke()
+            self.assertFalse(self.f._ouverte())
+
+    def test_page_systeme_non_installe(self):
+        self.f._aller("Système")
+        self.assertEqual({t: b.cget("state") for t, b in self.boutons(self.f.page)},
+                         {"Rechercher une mise à jour": "disabled", "Désinstaller OverDomo…": "disabled"})
+
+    def test_mise_a_jour_proposee_au_demarrage(self):
+        with patch.object(self.f, "_question", return_value=False) as question:
+            self.maj.disponible = {"version": "9.0.0", "notes": "Du neuf", "proposer": True}
+            self.attendre(lambda: question.called)
+            self.assertIn("Du neuf", question.call_args.args[1])
+            self.maj.installer.assert_not_called()
+            self.attendre(lambda: self.f.c_maj.winfo_manager())  # refusée : le bandeau reste
+            fin = time.time() + 0.6
+            while time.time() < fin:
+                self.f.update()
+            question.assert_called_once()
 
     def test_piece_en_meme_temps(self):
         lampes = [{"nom": f"L{i}", "piece": "Z", "type": ap.LUMIERE, "hors_ligne": False} for i in range(6)]
@@ -897,9 +980,6 @@ class TestFenetre(unittest.TestCase):
 
     def test_reglages_du_programme(self):
         self.f._aller("Réglages")
-        self.maj.verifier.return_value = None
-        self.f.b_verifier.invoke()
-        self.attendre(lambda: "à jour" in self.f.message.cget("text"))
         source = Path(config.DOSSIER, "photo.jpg")
         Image.new("RGB", (900, 1500), "red").save(source)
         with patch("overdomo.fenetre.filedialog.askopenfilename", return_value=str(source)):
@@ -1345,7 +1425,7 @@ class TestFenetre(unittest.TestCase):
         self.assertEqual(config.charger()["theme"], "Deadpool")
 
     def test_mise_a_jour_ferme_la_fenetre(self):
-        self.maj.disponible = {"version": "9.0.0"}
+        self.maj.disponible = {"version": "9.0.0"}  # trouvée plus tard : bandeau seulement
         self.maj.installer.side_effect = OverDomoError("annulée")
         self.f.b_maj.invoke()
         self.attendre(lambda: self.f.message.cget("text") == "annulée")

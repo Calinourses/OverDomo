@@ -25,12 +25,23 @@ API = f"https://api.github.com/repos/{DEPOT}/releases/latest"
 CLE_PUBLIQUE = "v2dZcBOHGU7DZKwlrwcz216vejbkbPqGuETgwgaXBJ4="
 TAILLE_MAX = 300 * 1024 * 1024
 INTERVALLE = 12 * 3600
+ESSAIS = 60, 300  # GitHub injoignable au démarrage : nouvel essai après 1 min, puis 5 min
+
+
+class Injoignable(OverDomoError):
+    """Pas de connexion, ou GitHub en panne : à réessayer plus tard."""
 
 
 def numero(version: str) -> tuple[int, ...]:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise OverDomoError(f"Numéro de version invalide : {version}")
     return tuple(int(n) for n in version.split("."))
+
+
+def notes(texte: str | None) -> str:
+    """Nouveautés à montrer : sans la ligne de comparaison ni les titres que GitHub ajoute tout seul."""
+    lignes = [ligne for ligne in (texte or "").splitlines() if not re.match(r"\*\*Full Changelog|## What's Changed", ligne)]
+    return "\n".join(lignes).strip()
 
 
 def message_signe(version: str, sha256: str) -> bytes:
@@ -44,7 +55,7 @@ def _ouvrir(url: str):
 
 class MisesAJour:
     def __init__(self):
-        self.disponible = None  # {"version", "exe", "sig"}
+        self.disponible = None  # {"version", "notes", "exe", "sig", "proposer" : trouvée au démarrage}
         self._verrou = threading.Lock()
         self._arret = threading.Event()
         self._dossier = config.DOSSIER / "maj"
@@ -62,14 +73,23 @@ class MisesAJour:
         self._arret.set()
 
     def _surveiller(self) -> None:
-        while not self._arret.is_set():
+        for attente in (0, *ESSAIS):
+            if self._arret.wait(attente):
+                return
+            try:
+                self.verifier(proposer=True)
+                break
+            except Injoignable:
+                continue
+            except OverDomoError:
+                break
+        while not self._arret.wait(INTERVALLE):
             try:
                 self.verifier()
             except OverDomoError:
-                pass  # hors ligne : on réessaiera
-            self._arret.wait(INTERVALLE)
+                pass  # on réessaiera
 
-    def verifier(self) -> str | None:
+    def verifier(self, proposer=False) -> str | None:
         """Renvoie le numéro de la nouvelle version, ou None si on est à jour."""
         try:
             with _ouvrir(API) as r:
@@ -79,16 +99,17 @@ class MisesAJour:
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise OverDomoError("Aucune version n'est encore publiée.") from e
-            raise OverDomoError(f"GitHub a répondu par une erreur ({e.code}).") from e
+            raise (Injoignable if e.code >= 500 else OverDomoError)(f"GitHub a répondu par une erreur ({e.code}).") from e
         except (OSError, ValueError, KeyError) as e:
-            raise OverDomoError("Impossible de rechercher les mises à jour. Vérifie la connexion Internet.") from e
+            raise Injoignable("Impossible de rechercher les mises à jour. Vérifie la connexion Internet.") from e
         if numero(version) <= numero(VERSION):
             self.disponible = None
             return None
         nom = f"OverDomo-Setup-{version}.exe"
         if nom not in fichiers or nom + ".sig" not in fichiers:
             raise OverDomoError(f"La version {version} est incomplète sur GitHub.")
-        self.disponible = {"version": version, "exe": fichiers[nom], "sig": fichiers[nom + ".sig"]}
+        self.disponible = {"version": version, "notes": notes(publication.get("body")), "exe": fichiers[nom],
+                           "sig": fichiers[nom + ".sig"], "proposer": proposer}
         return version
 
     def telecharger(self):

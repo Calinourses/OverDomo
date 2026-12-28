@@ -78,7 +78,7 @@ Les enceintes gardent le nom donné dans Google Home.
 
 ## Décor du menu
 
-Pour mettre ton image à la place du réacteur : **Réglages**, puis **Image du menu** et **Choisir**. Une image en hauteur, à fond transparent, convient bien. Elle reste sur ton PC.
+Pour mettre ton image à la place du médaillon aux deux ours : **Réglages**, puis **Image du menu** et **Choisir**. Une image en hauteur, à fond transparent, convient bien. Elle reste sur ton PC.
 
 ## Nouveaux appareils
 
@@ -93,15 +93,19 @@ Pour mettre ton image à la place du réacteur : **Réglages**, puis **Image du 
 3. Fais Ctrl+S et enregistre la page (type « Page Web complète »).
 4. Choisis ce fichier dans OverDomo.
 
+## Démarrage et désinstallation
+
+**Système** règle le démarrage avec Windows et désinstalle OverDomo, après une confirmation. Les réglages et la connexion à Google sont conservés.
+
 ## Mises à jour
 
-OverDomo cherche une nouvelle version au démarrage, puis toutes les 12 heures, dans les publications GitHub de `Calinourses/OverDomo`. Le bouton **Mettre à jour** la télécharge, vérifie sa signature et l'installe après l'accord de Windows. Les réglages sont conservés.
+OverDomo cherche une nouvelle version au démarrage (GitHub injoignable : nouvel essai après 1 minute, puis 5), puis toutes les 12 heures, dans les publications GitHub de `Calinourses/OverDomo`. Au démarrage, il la propose avec ses nouveautés ; ensuite, un bandeau l'annonce. **Mettre à jour** la télécharge, vérifie sa signature et l'installe après l'accord de Windows. **Système**, puis **Rechercher une mise à jour** vérifie tout de suite. Les réglages sont conservés.
 
 ### Publier une nouvelle version
 
 1. Change `VERSION` dans `overdomo/__init__.py`, par exemple `1.1.0`.
 2. Enregistre les changements avec git et envoie-les sur GitHub.
-3. Lance `.\Compiler.bat --publier`.
+3. Lance `.\Compiler.bat --publier --notes "Ce qui change"`. Ces notes sont montrées dans OverDomo.
 
 Le dépôt GitHub doit exister, contenir au moins un commit et être public. Sans `--publier`, le script compile seulement, dans `dist`. Il demande Python et Inno Setup 6.
 

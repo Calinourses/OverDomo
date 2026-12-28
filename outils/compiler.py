@@ -1,7 +1,7 @@
 """Compile OverDomo.exe puis son installateur signé, dans dist/.
 
   Compiler.bat             compile
-  Compiler.bat --publier   compile puis publie la version sur GitHub
+  Compiler.bat --publier --notes "Ce qui change"   compile puis publie la version sur GitHub
 """
 
 import argparse
@@ -46,11 +46,14 @@ def iscc() -> Path:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--publier", action="store_true", help="publier sur GitHub après compilation")
+    p.add_argument("--notes", default="", help="nouveautés, montrées par OverDomo quand il propose la mise à jour")
     p.add_argument("--essai", action="store_true", help="installateur de test, sans droits administrateur")
     p.add_argument("--garder-exe", action="store_true", help="réutiliser l'exécutable déjà compilé")
     args = p.parse_args()
     if args.essai and args.publier:
         p.error("une version d'essai ne se publie pas")
+    if args.publier and not args.notes.strip():
+        p.error("--publier demande --notes \"Ce qui change\"")
     misesajour.numero(VERSION)
     cle, compilateur = cle_privee(), iscc()
 
@@ -79,7 +82,7 @@ def main() -> None:
 
     if args.publier:
         subprocess.run(["gh", "release", "create", f"v{VERSION}", str(setup), str(signature),
-                        "--repo", misesajour.DEPOT, "--title", f"OverDomo {VERSION}", "--generate-notes"], check=True)
+                        "--repo", misesajour.DEPOT, "--title", f"OverDomo {VERSION}", "--notes", args.notes], check=True)
 
 
 if __name__ == "__main__":

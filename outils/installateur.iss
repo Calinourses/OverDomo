@@ -59,6 +59,41 @@ Filename: "{app}\OverDomo.exe"; Flags: nowait runasoriginaluser; Check: Relancer
 Filename: "{app}\OverDomo.exe"; Parameters: "quitter"; Flags: runhidden; RunOnceId: "Quitter"
 
 [Code]
+// Désinstallation demandée dans la page « Système » : /CONFIRME=1 (la question est déjà posée) /ATTENDRE=<processus à attendre>
+function OpenProcess(Acces: LongWord; Heriter: BOOL; Pid: LongWord): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(H: THandle; Ms: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(H: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function InitializeUninstall: Boolean;
+var
+  Pid: LongWord;
+  H: THandle;
+begin
+  Result := True;
+  Pid := StrToIntDef(ExpandConstant('{param:ATTENDRE|0}'), 0);
+  if Pid = 0 then
+    Exit;
+  H := OpenProcess($00100000, False, Pid);  // SYNCHRONIZE
+  if H <> 0 then
+  begin
+    WaitForSingleObject(H, 60000);
+    CloseHandle(H);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+#ifndef Essai
+  if CurUninstallStep = usUninstall then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'OverDomo');
+#endif
+  if (CurUninstallStep = usDone) and (ExpandConstant('{param:CONFIRME|0}') = '1') then
+    MsgBox('OverDomo a été désinstallé.', mbInformation, MB_OK);
+end;
+
 function Relancer: Boolean;
 var
   I: Integer;

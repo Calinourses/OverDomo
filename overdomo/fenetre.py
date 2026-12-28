@@ -11,7 +11,7 @@ from tkinter import filedialog
 
 import customtkinter as ctk
 
-from . import VERSION, OverDomoError, annuaires, config, ecoute
+from . import VERSION, OverDomoError, annuaires, config, ecoute, systeme
 from . import appareils as ap
 from . import dessin
 from .playlist import ECHEC, SUIVANT, Playlist
@@ -25,7 +25,8 @@ PAGES = {  # onglet : icône, sous-titre
     "Son": (dessin.SON, "Enceintes, radios, podcasts et musique"),
     "Lumière": (dessin.LAMPE, "Lampes de la maison, pièce par pièce"),
     "Autres": (dessin.PRISE, "Climatiseurs, télévisions et prises"),
-    "Réglages": (dessin.REGLER, "Apparence, appareils et mises à jour")}
+    "Réglages": (dessin.REGLER, "Apparence, compte et appareils"),
+    "Système": (dessin.SYSTEME, "Démarrage, mise à jour et désinstallation")}
 ICONES = {ap.LUMIERE: dessin.LAMPE, ap.PRISE: dessin.PRISE, ap.CLIM: dessin.CLIM, ap.TELE: dessin.TELE}
 TOUTES = "toutes"
 SANS_MAISON = ("Le compte Google connecté n'a pas accès à ta maison. Invite-le dans l'application Google Home, puis accepte "
@@ -314,6 +315,8 @@ class Fenetre(ctk.CTk):
             getattr(self, f"_page_{vue[0]}")(*vue[1:])
         elif self._onglet == "Réglages":
             self._page_programme()
+        elif self._onglet == "Système":
+            self._page_systeme()
         elif isinstance(vue, dict):
             self._page_appareil(vue)
         else:
@@ -596,6 +599,8 @@ class Fenetre(ctk.CTk):
         self._montrer(self.c_nouveaux, bool(self._nouveaux))
         if self._nouveaux:
             self._ecrire(self.l_nouveaux, self._nouveaux[0])
+        if maj and maj.pop("proposer", False):
+            self.after(10, self._proposer)  # hors de la boucle, qui continue pendant la question
         if maj and self.b_maj.cget("state") == "normal":
             self._ecrire(self.l_maj, f"La version {maj['version']} est disponible.")
         # Un cadre vide garderait sinon sa dernière hauteur.
@@ -1253,7 +1258,7 @@ class Fenetre(ctk.CTk):
         menu = self._menu(reglage("Thème", "Couleurs de la fenêtre"), list(THEMES), self._changer_theme, 220)
         menu.set(next(nom for nom, theme in THEMES.items() if theme == self.t))
         menu.pack(side="right")
-        ligne = reglage("Image du menu", "Une image en hauteur, à la place du réacteur")
+        ligne = reglage("Image du menu", "Une image en hauteur, à la place du médaillon")
         self._bouton(ligne, "Choisir", self._choisir_decor, width=106).pack(side="right")
         if (config.DOSSIER / "decor.png").exists():
             self._bouton(ligne, "Retirer", self._retirer_decor, width=106).pack(side="right", padx=(0, 8))
@@ -1267,9 +1272,103 @@ class Fenetre(ctk.CTk):
             self._bouton(reglage("Google Home", "Noms et pièces changés dans OverDomo seulement"),
                          f"Voir {'le' if n == 1 else f'les {n}'} changement{'s' * (n > 1)}",
                          lambda: self._ouvrir(("ecarts",)), width=220).pack(side="right")
-        self.b_verifier = self._bouton(reglage("Mises à jour", f"OverDomo {VERSION}"), "Rechercher une mise à jour",
-                                       self._verifier, width=220)
-        self.b_verifier.pack(side="right")
+
+    # --- Système ---
+
+    def _page_systeme(self):
+        installe, pale = systeme.installe(), self.t.pale
+
+        def carte(parent, titre, **pack):
+            cadre, p = self._panneau(parent)
+            cadre.pack(**pack)
+            self._texte(p, titre, self.t.titre, gras=True).pack(fill="x", pady=(0, 6))
+            return p
+
+        def bouton(p, texte, commande, detail):
+            b = self._bouton(p, texte, commande, width=300, state="normal" if installe else "disabled")
+            b.pack(anchor="w", pady=(2, 8))
+            l = self._texte(p, detail, pale, taille=12)
+            l.configure(justify="left", wraplength=300)
+            l.pack(anchor="w")
+            return b
+
+        p = carte(self.page, "Démarrage", fill="x", pady=(0, 10))
+        ligne = self._ligne(p)
+        textes = ctk.CTkFrame(ligne, fg_color="transparent")
+        textes.pack(side="left", fill="x", expand=True)
+        self._texte(textes, "Démarrer avec Windows", gras=True, taille=14).pack(fill="x")
+        self._texte(textes, "Ouvre OverDomo à l'ouverture de ta session." if installe else
+                    "Seulement quand OverDomo est installé.", pale, taille=12).pack(fill="x")
+        self.i_demarrage = dessin.Interrupteur(ligne, self.t, self._demarrage)
+        self.i_demarrage.montrer(systeme.avec_windows())
+        self.i_demarrage.pack(side="right")
+
+        bas = self._ligne(self.page)
+        bas.columnconfigure((0, 1), weight=1, uniform="cartes")
+        gauche, droite = (ctk.CTkFrame(bas, fg_color="transparent") for _ in range(2))
+        gauche.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
+        droite.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
+        self.b_verifier = bouton(
+            carte(gauche, "Mise à jour", fill="both", expand=True), "Rechercher une mise à jour", self._verifier,
+            f"Version installée : {VERSION}. Vérifiée sur GitHub à chaque démarrage ; une nouvelle version est proposée avant "
+            "d'être installée." if installe else
+            f"OverDomo {VERSION} est lancé depuis son code source : seule la version installée se met à jour.")
+        self.b_desinstaller = bouton(
+            carte(droite, "Désinstallation", fill="both", expand=True), "Désinstaller OverDomo…", self._desinstaller,
+            "Retire le programme, ses raccourcis et son démarrage avec Windows, après une confirmation. Tes réglages et ta "
+            "connexion à Google sont conservés." if installe else "OverDomo n'est pas installé : rien à retirer.")
+
+    def _demarrage(self):
+        if not systeme.installe():
+            return
+        try:
+            systeme.demarrer_avec_windows(not self.i_demarrage.allume)
+        except OverDomoError as e:
+            self.dire(str(e), erreur=True)
+        self.i_demarrage.montrer(systeme.avec_windows())
+
+    def _desinstaller(self):
+        if not self._question("Désinstaller OverDomo", "Désinstaller OverDomo de ce PC ?\n\nLe programme se ferme, puis se "
+                              "retire avec ses raccourcis. Tes réglages et ta connexion à Google sont conservés.", "Désinstaller"):
+            return
+        try:
+            systeme.desinstaller()
+        except OverDomoError as e:
+            return self.dire(str(e), erreur=True)
+        self.destroy()
+
+    def _question(self, titre, texte, oui) -> bool:
+        """Question au look du programme, qui attend la réponse ; fermer la fenêtre ou Échap répond non."""
+        reponse = []
+        f = ctk.CTkToplevel(self, fg_color=self.t.fond)
+        f.title(titre)
+        f.iconbitmap(str(ICONE))
+        f.resizable(False, False)
+        f.transient(self)
+        l = self._texte(f, texte)
+        l.configure(justify="left", wraplength=460)
+        l.pack(padx=24, pady=(22, 8), anchor="w")
+        ligne = self._ligne(f, padx=20, pady=(8, 20))
+        self._bouton(ligne, oui, lambda: (reponse.append(True), f.destroy()), True, width=140).pack(side="right")
+        self._bouton(ligne, "Non", f.destroy, width=106).pack(side="right", padx=8)
+        f.bind("<Escape>", lambda _: f.destroy())
+        f.geometry(f"+{self.winfo_rootx() + 260}+{self.winfo_rooty() + 160}")
+        f.after(50, lambda: (f.lift(), f.focus_set()))
+        f.wait_visibility()
+        f.grab_set()
+        self.wait_window(f)
+        return bool(reponse)
+
+    def _proposer(self):
+        """Nouvelle version trouvée au démarrage : proposée une fois ; le bandeau reste ensuite."""
+        maj = self.maj.disponible
+        if not maj or self.grab_current():
+            return
+        nouveautes = f"\n\nNouveautés :\n{maj['notes'][:600]}" if maj.get("notes") else ""
+        if self._question("Mise à jour d'OverDomo", f"Une nouvelle version d'OverDomo est disponible : {maj['version']} "
+                          f"(installée : {VERSION}).{nouveautes}\n\nMettre à jour maintenant ? Le programme se ferme quelques "
+                          "secondes, puis redémarre tout seul.", "Mettre à jour"):
+            self._installer()
 
     def _compte_google(self):
         if not self.assistant.connecte():
@@ -1639,8 +1738,13 @@ class Fenetre(ctk.CTk):
         self.after_idle(self._construire)
 
     def _verifier(self):
-        self.tache(self.maj.verifier, self.b_verifier, lambda version: self.dire(
-            f"La version {version} est disponible." if version else "OverDomo est à jour."))
+        def fini(version):
+            if version:
+                self.after(10, self._proposer)
+            else:
+                self.dire(f"OverDomo est à jour (version {VERSION}).")
+
+        self.tache(self.maj.verifier, self.b_verifier, fini)
 
     def _installer(self):
         self._ecrire(self.l_maj, "Téléchargement… Windows va te demander ton accord.")

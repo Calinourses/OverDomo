@@ -10,13 +10,14 @@ from tkinter import font as polices
 import customtkinter as ctk
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageTk
 
-from . import config
+from . import config, medaillon
 
 POLICE, ICONES = "Segoe UI", "Segoe MDL2 Assets"
 SON, LAMPE, ROUAGE, TELE, MAISON = "\ue767", "\uea80", "\ue713", "\ue7f4", "\ue80f"
 REGLER, CHEVRON, CRAYON = "\ue9e9", "\ue76c", "\ue70f"
 ARTISTE, NOTE, LISTE, ACTUALISER = "\ue77b", "\ue8d6", "\ue8fd", "\ue72c"
 LECTURE, RADIO, MICRO, ETOILE, ETOILE_PLEINE, RETOUR = "\ue768", "\uec05", "\ue720", "\ue734", "\ue735", "\ue76b"
+SYSTEME = "\ue7e8"
 PRISE, CLIM = "prise", "clim"  # absentes de la police : dessinées
 F = 3  # dessiné plus grand puis réduit, pour des bords lisses
 
@@ -163,33 +164,6 @@ def image_entete(w, h, theme):
     return image
 
 
-def _reacteur(cote, theme):
-    n = cote * 2
-    image, c = Image.new("RGBA", (n, n), (0, 0, 0, 0)), n / 2
-    d = ImageDraw.Draw(image)
-
-    def rond(part, **options):
-        r = c * part
-        d.ellipse((c - r, c - r, c + r, c + r), **options)
-
-    rond(0.80, fill=rvb(theme.melange(theme.titre, 0.35)), outline=rvb(theme.titre), width=n // 60)
-    rond(0.70, fill=rvb(theme.fond), outline=rvb(theme.melange(theme.titre, 0.6)), width=n // 120)
-    r = c * 0.62
-    for i in range(10):
-        d.arc((c - r, c - r, c + r, c + r), i * 36 + 4, i * 36 + 32, fill=rvb(theme.actif), width=n // 11)
-    rond(0.34, fill=rvb(theme.melange(theme.actif, 0.35)), outline=rvb(theme.titre), width=n // 80)
-    rond(0.22, fill=rvb(theme.actif))
-    halo = image.getchannel("A").point(lambda v: 0)
-    ImageDraw.Draw(halo).ellipse((c * 0.4, c * 0.4, c * 1.6, c * 1.6), fill=170)
-    lueur = Image.new("RGBA", (n, n), (*rvb(theme.actif), 0))
-    lueur.putalpha(halo.filter(ImageFilter.GaussianBlur(n / 9)))
-    lueur.alpha_composite(image)
-    blanc = Image.new("L", (n, n), 0)
-    ImageDraw.Draw(blanc).ellipse((c * 0.86, c * 0.86, c * 1.14, c * 1.14), fill=255)
-    lueur.paste((255, 255, 255, 255), (0, 0), blanc.filter(ImageFilter.GaussianBlur(n / 40)))
-    return lueur.resize((cote, cote), Image.Resampling.LANCZOS)
-
-
 @lru_cache(8)
 def image_barre(w, h, bas_menu, theme):
     image = Image.new("RGB", (w, h), rvb(theme.fond))
@@ -200,7 +174,8 @@ def image_barre(w, h, bas_menu, theme):
         _lignes_lumineuses(image, theme, [
             [(-4, bas_menu + 14), (w * 0.3, bas_menu + 14), (w * 0.45, bas_menu + 34), (w + 4, bas_menu + 34)],
             [(-4, h - 30), (w * 0.2, h - 30), (w * 0.35, h - 8), (w + 4, h - 8)]], 2)
-        decor = _decor(w, place) or _reacteur(int(min(w, place) * 0.86), theme)
+        decor = _decor(w, place) or medaillon.dessiner(
+            int(min(w, place) * 0.86), theme.fond, theme.texte, theme.titre, theme.action, (theme.alerte,), (theme.actif,))
         image.paste(decor, ((w - decor.width) // 2, h - decor.height if decor.width == w else
                             bas_menu + (place - decor.height) // 2), decor)
     ImageDraw.Draw(image).line((w - 1, 0, w - 1, h), fill=rvb(theme.melange(theme.action, 0.7)))
