@@ -59,7 +59,7 @@ Un clic lance la radio, le dernier épisode du podcast, l'artiste ou le titre. L
 
 ### Ma playlist
 
-Dans **Musique**, dès qu'un artiste ou un titre est en favori, **Ma playlist** enchaîne 24 titres : tes titres favoris, ceux de tes artistes favoris et des artistes proches. La flèche **›** montre les titres ; un clic démarre à partir de là, et **Composer une autre playlist** en propose d'autres. **Suivant** et **Précédent** changent de titre dans la playlist.
+Dans **Musique**, dès qu'un artiste ou un titre est en favori, **Ma playlist** enchaîne jusqu'à 200 titres de tes chanteurs favoris, et d'eux seuls, à parts égales. Si tu n'as que des titres en favoris, elle prend leurs chanteurs. Avec peu de chanteurs, elle est plus courte : l'annuaire donne au plus 100 titres pour chacun. La flèche **›** montre les titres ; un clic démarre à partir de là, et **Composer une autre playlist** en propose d'autres. **Suivant** et **Précédent** changent de titre dans la playlist. Sur une enceinte, chaque titre compte dans les 500 demandes que Google accepte par jour ; sur **Mon PC**, il n'y a pas de limite.
 
 Google ne lance qu'un titre à la fois : OverDomo demande chaque titre à la fin du précédent, et doit donc rester ouvert. Sans YouTube Music Premium, ou Spotify Premium, sur le compte connecté, Google joue une station du même style à la place du titre.
 

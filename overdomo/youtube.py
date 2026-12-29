@@ -137,16 +137,16 @@ class YouTube:
         return piste["titre"]
 
     def _chercher(self, demande, titre, artiste):
-        """D'abord dans les meilleurs résultats, puis parmi les seuls titres officiels."""
-        pistes, filtre, limite = [], False, time.time() + PATIENCE / 2
+        """D'abord dans les meilleurs résultats, puis parmi les seuls titres officiels ; à défaut, une vidéo de l'artiste."""
+        vues, filtre, limite = {}, False, time.time() + PATIENCE / 2
         while time.time() < limite and self._demande is demande:
-            pistes = self._js(_PISTES) or pistes
-            if piste := choisir(pistes, titre, artiste, exact=True):
+            vues |= {p["id"]: p for p in self._js(_PISTES) or ()}
+            if piste := choisir(list(vues.values()), titre, artiste, exact=True):
                 return piste
-            if pistes and not filtre and self._js(_FILTRE_TITRES):
+            if vues and not filtre and self._js(_FILTRE_TITRES):
                 filtre, limite = True, time.time() + 4
             time.sleep(0.15)
-        return choisir(pistes, titre, artiste, exact=False)
+        return choisir(list(vues.values()), titre, artiste, exact=False)
 
     def _jusqu_a(self, demande, condition):
         limite = time.time() + PATIENCE

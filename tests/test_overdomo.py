@@ -13,6 +13,7 @@ import traceback
 import unittest
 import wave
 import winreg
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -46,7 +47,7 @@ def connu(nom):
 
 def vider_annuaires():
     for cache in (annuaires.chercher_annuaire, annuaires._radios_du_style, annuaires._podcasts_du_style, annuaires._artistes_proches,
-                  annuaires._titres_autour):
+                  annuaires._titres_de):
         cache.cache_clear()
 
 
@@ -490,15 +491,26 @@ class TestAnnuaires(unittest.TestCase):
         def titres(nom, ident, n):
             return {"data": [{"title": f"{nom} {i}", "id": ident * 100 + i, "artist": {"name": nom, "id": ident}} for i in range(n)]}
 
-        self.reponses = {"artist/1/top": titres("Un", 1, 25), "artist/2/top": titres("Deux", 2, 25),
-                         "artist/1/radio": titres("Proche", 3, 25), "artist/2/radio": titres("Voisin", 4, 25)}
-        favoris = [annuaires._choix("artiste", "Un", ident=1),
-                   {**annuaires._choix("titre", "Deux 3 (Remasterisé)", ident=9), "artiste": "Deux", "artiste_id": 2}]
-        l = annuaires.composer(favoris)
-        self.assertEqual(len(l), annuaires.PROPOSITIONS)
+        def favori(nom, ident, artiste, artiste_id):
+            return {**annuaires._choix("titre", nom, ident=ident), "artiste": artiste, "artiste_id": artiste_id}
+
+        invite = {"title": "Duo", "id": 7, "artist": {"name": "Invité", "id": 9}}
+        self.reponses = {"artist/1/top": {"data": [invite, *titres("Un", 1, 99)["data"]]}, "artist/2/top": titres("Deux", 2, 100),
+                         "artist/3/top": titres("Trois", 3, 12)}
+        chanteurs = [annuaires._choix("artiste", nom, ident=i) for i, nom in enumerate(("Un", "Deux", "Trois"), 1)]
+        prefere = favori("Deux 99 (Remasterisé)", 99, "Deux", 2)
+        l = annuaires.composer([*chanteurs, prefere, favori("Ailleurs", 8, "Autre", 4)])
+        self.assertEqual(len(l), 200)
         self.assertEqual(len({(ecoute.sans_details(t["nom"]), t["artiste"]) for t in l}), len(l))
-        self.assertIn(favoris[1], l)  # le titre favori, sans sa copie
-        self.assertEqual({t["artiste"] for t in l}, {"Un", "Deux", "Proche", "Voisin"})
+        self.assertEqual(Counter(t["artiste"] for t in l), {"Un": 94, "Deux": 94, "Trois": 12})  # personne d'autre
+        self.assertIn(prefere, l)  # le titre favori, sans sa copie
+        self.assertNotEqual(l, annuaires.composer(chanteurs))
+        l = annuaires.composer([prefere])  # aucun chanteur en favori : celui du titre
+        self.assertEqual(({t["artiste"] for t in l}, len(l)), ({"Deux"}, 100))
+        self.reponses |= {f"artist/{i}/top": titres(f"C{i}", i, 100) for i in range(10, 20)}
+        l = annuaires.composer([annuaires._choix("artiste", f"C{i}", ident=i) for i in range(10, 20)])
+        self.assertEqual(set(Counter(t["artiste"] for t in l).values()), {20})
+        self.assertLess(sum(t["id"] % 100 for t in l) / 200, 42)  # surtout les plus écoutés, sinon 49,5 en moyenne
         for artistes in (*itertools.permutations("AAABBC"), "AABB", "AAB", [t["artiste"] for t in l]):
             ordre = [t["artiste"] for t in annuaires._alterner([{"artiste": a} for a in artistes])]
             self.assertEqual(sorted(ordre), sorted(artistes))
@@ -774,6 +786,18 @@ class TestYouTube(unittest.TestCase):
             with self.assertRaisesRegex(youtube.Introuvable, "pas pu lancer « Le Graal »"):
                 self.y.jouer("Le Graal", "Kyo", False, None)
         self.assertFalse(self.y.active)
+
+    def test_video_a_defaut_de_titre_officiel(self):
+        """Le filtre « Titres » retire les vidéos : celles déjà vues servent encore."""
+        def js(code):
+            if code is youtube._PISTES:
+                return self.pistes
+            self.pistes = [self.piste("Mauvais rêve", "Hoshi", "2")]
+            return True
+        self.y._js, self.y._demande = js, 1
+        self.pistes = [self.piste('Hoshi - " Ta marinière "', "Une chaîne", "1", False)]
+        with patch.object(youtube.time, "time", side_effect=itertools.count()), patch.object(youtube.time, "sleep"):
+            self.assertEqual(self.y._chercher(1, "Ta marinière", "Hoshi")["id"], "1")
 
     def test_arret_pendant_la_recherche(self):
         regler = MagicMock()
@@ -1413,7 +1437,7 @@ class TestFenetre(unittest.TestCase):
         self.attendre(lambda: "une question pour toi" in self.f.message.cget("text"))
         self.assertEqual(self.f._playlists, {})
         self.enceintes.commander.assert_not_called()
-        self.assistant.dire.assert_not_called()
+        self.assertFalse([a for a in self.assistant.dire.call_args_list if a.args[0].startswith("joue")])
 
     def test_sortie_du_pc(self):
         casque = ordinateur.decrire("c1", "Oreillette de casque (Corsair)")

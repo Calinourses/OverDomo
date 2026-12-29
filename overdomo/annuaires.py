@@ -19,6 +19,7 @@ from .ecoute import PODCASTS, RADIOS, RADIOS_GOOGLE, sans_details
 CATEGORIES = ("Radio", "Podcast", "Musique")
 _CATEGORIES = {"radio": "Radio", "google": "Radio", "podcast": "Podcast"}  # le reste est de la musique
 PROPOSITIONS = 24
+TITRES = 200  # au plus, dans une playlist
 
 # Styles de radios : mot demandé à l'annuaire, nom affiché, et ce qui le trahit dans les étiquettes d'une radio.
 STYLES_RADIOS = {
@@ -229,10 +230,10 @@ def titre_propositions(cat: str, favoris: list[dict]) -> str:
     return "Toutes les radios" if cat == "Radio" else "Quelques podcasts"
 
 
-def _repartir(files: dict, poids: dict, exclus: set, cle_) -> list[tuple]:
+def _repartir(files: dict, poids: dict, exclus: set, cle_, combien=0) -> list[tuple]:
     """(élément, file) : chaque file donne ses premiers éléments en proportion de son poids, sans doublon."""
     files, pris, retenus = {f: list(l) for f, l in files.items()}, Counter(), []
-    while len(retenus) < PROPOSITIONS and any(files.values()):
+    while len(retenus) < (combien or PROPOSITIONS) and any(files.values()):
         file = max((f for f in files if files[f]), key=lambda f: poids[f] / (pris[f] + 1))
         element = files[file].pop(0)
         if cle_(element) not in exclus:
@@ -308,25 +309,26 @@ def _proposer_musique(favoris: list[dict]) -> list[dict]:
 # --- Playlist ---
 
 @lru_cache(64)
-def _titres_autour(ident: int, liste: str) -> list[dict]:
-    """liste : « top », les plus écoutés de l'artiste, ou « radio », ses titres mêlés à ceux d'artistes proches."""
-    return _titres(_deezer(f"artist/{ident}/{liste}", limit=25))
+def _titres_de(ident: int) -> list[dict]:
+    """Titres au nom de cet artiste, les plus écoutés d'abord ; l'annuaire en donne 100 au plus."""
+    return [t for t in _titres(_deezer(f"artist/{ident}/top", limit=100)) if t["artiste_id"] == ident]
 
 
 def composer(favoris: list[dict]) -> list[dict]:
-    """Playlist d'après les favoris de musique : leurs titres, ceux de leurs artistes et des découvertes du même style."""
-    artistes = list({f.get("artiste_id", f["id"]) for f in favoris})
-    artistes = random.sample(artistes, min(8, len(artistes)))
-    if not artistes:
+    """Playlist des seuls chanteurs favoris, à parts égales ; à défaut, de ceux des titres favoris."""
+    titres = [f for f in favoris if f["type"] == "titre"]
+    chanteurs = list(dict.fromkeys(f["id"] for f in favoris if f["type"] == "artiste")) or list(
+        dict.fromkeys(t["artiste_id"] for t in titres))
+    if not chanteurs:
         return []
-    poids = {(i, liste): part / len(artistes) for liste, part in (("top", 3), ("radio", 2)) for i in artistes}
     with ThreadPoolExecutor(8) as fils:
-        files = {file: list(titres) for file, titres in zip(poids, fils.map(lambda file: _titres_autour(*file), poids))}
-    files["favoris"], poids["favoris"] = [f for f in favoris if f["type"] == "titre"], 3
-    for file in files.values():
-        random.shuffle(file)
-    retenus = [t for t, _ in _repartir(files, poids, set(),
-                                       lambda t: (simplifier(sans_details(t["nom"])), simplifier(t["artiste"])))]
+        files = dict(zip(chanteurs, fils.map(_titres_de, chanteurs)))
+    for ident, file in files.items():
+        # Les plus écoutés ont le plus de chances d'être choisis, sans que la playlist soit toujours la même.
+        hasard = [t for _, t in sorted(enumerate(file), key=lambda x: (x[0] + 10) * random.random())]
+        files[ident] = [t for t in titres if t["artiste_id"] == ident] + hasard
+    retenus = [t for t, _ in _repartir(files, dict.fromkeys(chanteurs, 1), set(),
+                                       lambda t: (simplifier(sans_details(t["nom"])), simplifier(t["artiste"])), TITRES)]
     random.shuffle(retenus)
     return _alterner(retenus)
 

@@ -8,7 +8,7 @@ from . import appareils as ap
 ICONES = {"radio": dessin.RADIO, "google": dessin.RADIO, "podcast": dessin.MICRO, "artiste": dessin.ARTISTE,
           "titre": dessin.NOTE, "libre": dessin.LECTURE, "playlist": dessin.LISTE}
 SORTIES = {"type": "sorties", "nom": "Où veux-tu écouter ?"}
-PLAYLIST = {"type": "playlist", "nom": "Ma playlist", "raison": "Composée d'après tes favoris"}
+PLAYLIST = {"type": "playlist", "nom": "Ma playlist", "raison": "Tes chanteurs favoris"}
 AUTRE = {"type": "autre", "nom": "Composer une autre playlist"}
 INVITES = {"Radio": "Nom ou style de radio…", "Podcast": "Nom ou style de podcast…", "Musique": "Artiste ou titre…"}
 FAVORIS = {"Radio": ("Mes radios", "d'une radio"), "Podcast": ("Mes podcasts", "d'un podcast"),
@@ -123,7 +123,7 @@ class Recherche(ctk.CTkFrame):
                  if s["id"] else dessin.PC, "nom": s["nom"], "detail": s["detail"], "valeur": s}
                 for s in self._emission[1] or ()]}]
         if self._emission and self._emission[0] is PLAYLIST:
-            autre = {"icone": dessin.ACTUALISER, "nom": AUTRE["nom"], "detail": "D'autres titres du même style", "valeur": AUTRE}
+            autre = {"icone": dessin.ACTUALISER, "nom": AUTRE["nom"], "detail": "D'autres titres de tes chanteurs", "valeur": AUTRE}
             return [{"titre": PLAYLIST["nom"], "retour": True, "cases": [autre, *map(self._case, self._emission[1])]}]
         if self._emission:
             choix, episodes = self._emission
