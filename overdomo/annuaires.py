@@ -302,7 +302,7 @@ def _proposer_musique(favoris: list[dict]) -> list[dict]:
         files = dict(zip(aimes, fils.map(_artistes_proches, aimes)))
     communs = Counter(cle(a) for liste in files.values() for a in liste)
     files = {i: sorted(liste, key=lambda a: -communs[cle(a)]) for i, liste in files.items()}
-    exclus = {("artiste", simplifier(nom), "") for nom in aimes.values()}
+    exclus = {("artiste", simplifier(f.get("artiste", f["nom"])), "") for f in favoris}
     return [{**a, "raison": f"Proche de {aimes[i]}"} for a, i in _repartir(files, dict.fromkeys(aimes, 1), exclus, cle)]
 
 

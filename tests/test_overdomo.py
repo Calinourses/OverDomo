@@ -485,7 +485,10 @@ class TestAnnuaires(unittest.TestCase):
                          [("Commun", "Proche de Moi 2"), ("A", "Proche de Moi 1"), ("B", "Proche de Moi 2")])
         self.assertEqual(annuaires.titre_propositions("Musique", [artiste, titre]), "Pour toi : proche de Moi 2, Moi 1")
         self.assertEqual([c["nom"] for c in annuaires.propositions("Musique", [])], ["Du moment"])
-
+        # Même les favoris les plus anciens, dont on ne cherche plus les artistes proches, ne sont pas proposés.
+        nombreux = [annuaires._choix("artiste", f"F{i}", ident=i) for i in range(20, 32)]
+        self.reponses = {"/related": {"data": [{"name": n, "id": 9} for n in ("F20", "F31", "Nouveau")]}}
+        self.assertEqual([c["nom"] for c in annuaires.propositions("Musique", nombreux)], ["Nouveau"])
 
     def test_composer(self):
         def titres(nom, ident, n):
@@ -1654,6 +1657,16 @@ class TestFenetre(unittest.TestCase):
             salon._agir("etoile", self.cases(salon)["L'Heure du crime"]["valeur"])
         self.assertEqual(config.charger()["favoris"], [])
         self.assertEqual(salon.grille._sections[1]["titre"], "Quelques podcasts")
+
+    def test_favori_retire_des_propositions(self):
+        salon = self.deux_enceintes()[0]["recherche"]
+        a, b = (annuaires._choix("artiste", n, ident=i) for i, n in enumerate("AB", 1))
+        with patch("overdomo.annuaires.propositions", return_value=[a, b]):  # a y reste, comme avant une nouvelle recherche
+            salon.choisir("Musique")
+            self.attendre(lambda: len(salon.grille._sections[1]["cases"]) == 2)
+            salon._agir("etoile", a)
+            noms = [[c["nom"] for c in s["cases"]] for s in salon.grille._sections]
+            self.assertEqual(noms, [["Ma playlist", "A"], ["B"]])
 
     def test_propositions_en_panne(self):
         """Sans Internet, on le dit ; on réessaie à la prochaine action, pas en boucle."""

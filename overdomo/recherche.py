@@ -140,7 +140,8 @@ class Recherche(ctk.CTkFrame):
                                        + self._possibles(favoris)],
              "aide": f"Clique sur l'étoile {quoi} : ton favori restera ici, et je te proposerai ce qui y ressemble."},
             {"titre": annuaires.titre_propositions(self.categorie, favoris),
-             "cases": [self._case(c) for c in self._possibles(propositions or ())],
+             # Un favori tout juste ajouté en sort sans attendre les nouvelles propositions.
+             "cases": [self._case(c) for c in self._possibles(propositions or ()) if not self.fenetre.est_favori(c)],
              "aide": "Je cherche…" if propositions is None
                      else "Pas de proposition pour l'instant : l'annuaire ne répond pas."}]
 
