@@ -8,6 +8,7 @@ from . import appareils as ap
 ICONES = {"radio": dessin.RADIO, "google": dessin.RADIO, "podcast": dessin.MICRO, "artiste": dessin.ARTISTE,
           "titre": dessin.NOTE, "libre": dessin.LECTURE, "playlist": dessin.LISTE}
 SORTIES = {"type": "sorties", "nom": "Où veux-tu écouter ?"}
+LIEUX = {"type": "lieux", "nom": "Où veux-tu continuer ta playlist ?"}
 PLAYLIST = {"type": "playlist", "nom": "Ma playlist", "raison": "Tes chanteurs favoris"}
 AUTRE = {"type": "autre", "nom": "Composer une autre playlist"}
 INVITES = {"Radio": "Nom ou style de radio…", "Podcast": "Nom ou style de podcast…", "Musique": "Artiste ou titre…"}
@@ -122,6 +123,10 @@ class Recherche(ctk.CTkFrame):
                 {"icone": dessin.COCHE if s["id"] == actuelle else dessin.CASQUE if s["casque"] else dessin.HAUT_PARLEUR
                  if s["id"] else dessin.PC, "nom": s["nom"], "detail": s["detail"], "valeur": s}
                 for s in self._emission[1] or ()]}]
+        if self._emission and self._emission[0] is LIEUX:
+            return [{"titre": LIEUX["nom"], "retour": True, "aide": "Aucune autre enceinte n'est prête.", "cases": [
+                {"icone": lieu["icone"], "nom": lieu["nom"], "detail": lieu["detail"], "valeur": lieu}
+                for lieu in self._emission[1] or ()]}]
         if self._emission and self._emission[0] is PLAYLIST:
             autre = {"icone": dessin.ACTUALISER, "nom": AUTRE["nom"], "detail": "D'autres titres de tes chanteurs", "valeur": AUTRE}
             return [{"titre": PLAYLIST["nom"], "retour": True, "cases": [autre, *map(self._case, self._emission[1])]}]
@@ -164,6 +169,10 @@ class Recherche(ctk.CTkFrame):
             self._emission = None
             self.montrer()
             self.fenetre.choisir_sortie(valeur)
+        elif self._emission and self._emission[0] is LIEUX:
+            self._emission = None
+            self.montrer()
+            self._envoyer(valeur["id"])
         elif valeur is AUTRE or valeur is PLAYLIST and action == "ouvrir":
             self._composer(self._montrer_playlist, valeur is AUTRE)
         elif valeur is PLAYLIST:
@@ -257,6 +266,11 @@ class Recherche(ctk.CTkFrame):
     def choisir_sortie(self):
         """Montre les sorties audio du PC à la place des écoutes."""
         self._ouvrir(SORTIES, self.fenetre.pc.sorties)
+
+    def choisir_lieu(self, lieux, envoyer):
+        """Montre les enceintes où continuer la playlist ; envoyer(id) reçoit celle qui est choisie."""
+        self._emission, self._envoyer = (LIEUX, lieux), envoyer
+        self.montrer()
 
     def _ouvrir(self, choix, trouver=None):
         """Montre les derniers épisodes d'un podcast, ou ce que donne trouver()."""

@@ -17,7 +17,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 os.environ["OVERDOMO_HOME"] = tempfile.mkdtemp()
 
@@ -1657,6 +1657,49 @@ class TestFenetre(unittest.TestCase):
             salon._agir("etoile", self.cases(salon)["L'Heure du crime"]["valeur"])
         self.assertEqual(config.charger()["favoris"], [])
         self.assertEqual(salon.grille._sections[1]["titre"], "Quelques podcasts")
+
+    def test_playlist_vers_une_autre_enceinte(self):
+        salon, cuisine = self.deux_enceintes()
+        titres = [{**annuaires._choix("titre", f"T{i}", ident=i), "artiste": f"A{i}", "artiste_id": i} for i in range(3)]
+        self.assertFalse(salon["envoyer"].winfo_manager())
+        self.f._enchainer("u1", titres, 1)
+        self.f._actualiser()
+        self.assertTrue(salon["envoyer"].winfo_manager())
+        self.assertFalse(cuisine["envoyer"].winfo_manager())
+        salon["envoyer"].invoke()
+        self.assertEqual(list(self.cases(salon["recherche"])), ["Cuisine", "Mon PC"])
+        self.enceintes.commander.side_effect = OverDomoError("débranchée")  # la playlist continue quand même ailleurs
+        salon["recherche"]._agir("lancer", self.cases(salon["recherche"])["Cuisine"]["valeur"])
+        self.attendre(lambda: call("joue T1 de A1 sur YouTube Music sur Cuisine") in self.assistant.dire.call_args_list)
+        self.enceintes.commander.assert_called_once_with("u1", "stop", None)
+        self.assertEqual((list(self.f._playlists), self.f._playlists["u2"].rang, self.f._enceinte), (["u2"], 1, "u2"))
+        self.assertIsNone(salon["recherche"]._emission)
+
+        self.pc.jouer_musique.return_value = "T1"
+        self.enceintes.commander.side_effect = None
+        self.f._envoyer_playlist("u2", ordinateur.PC)
+        self.attendre(lambda: self.pc.jouer_musique.called)
+        self.assertEqual(self.pc.jouer_musique.call_args.args, ("T1", "A1"))
+        self.f._envoyer_playlist("u2", "u1")  # déjà partie
+        self.assertIn("déjà arrêtée", self.f.message.cget("text"))
+        self.assertEqual(list(self.f._playlists), [ordinateur.PC])
+
+    def test_playlist_dans_tous_les_sens(self):
+        self.deux_enceintes()
+        titres = [{**annuaires._choix("titre", f"T{i}", ident=i), "artiste": "A", "artiste_id": 1} for i in range(9)]
+        self.pc.jouer_musique.return_value = "T"
+        self.f._enchainer("u1", titres, 4)
+        ici = "u1"
+        for vers in ("u2", ordinateur.PC, "u1", ordinateur.PC, "u2", "u1"):
+            recherche_ici = self.f._lignes[ici]["recherche"]
+            self.f._actualiser()
+            self.f._lignes[ici]["envoyer"].invoke()
+            lieu = next(c["valeur"] for c in self.cases(recherche_ici).values() if c["valeur"]["id"] == vers)
+            recherche_ici._agir("lancer", lieu)
+            self.attendre(lambda: list(self.f._playlists) == [vers])
+            (self.pc if ici == ordinateur.PC else self.enceintes).commander.assert_called_with(ici, "stop", None)
+            self.assertEqual((self.f._playlists[vers].titres, self.f._playlists[vers].rang), (titres, 4))
+            ici = vers
 
     def test_favori_retire_des_propositions(self):
         salon = self.deux_enceintes()[0]["recherche"]

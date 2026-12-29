@@ -507,6 +507,8 @@ class Fenetre(ctk.CTk):
         l["stop"] = self._bouton(bas, "Arrêter", width=76)
         l["stop"].configure(command=lambda: commande(l["stop"], "stop"))
         l["muet"].pack(side="left", padx=(8, 0))
+        l["envoyer"] = self._bouton(bas, "Envoyer vers…", lambda: l["recherche"].choisir_lieu(
+            self._autres_lieux(ident), lambda vers: self._envoyer_playlist(ident, vers)), width=116)
 
         # Lecture en cours : piste, avance, position.
         l["lecture"] = lecture = ctk.CTkFrame(cadre, fg_color="transparent")
@@ -527,6 +529,11 @@ class Fenetre(ctk.CTk):
 
     def _lieux(self):
         return [*self.enceintes.lister(), self.pc.etat()]
+
+    def _autres_lieux(self, ident):
+        return [{"id": e["id"], "nom": e["nom"], "icone": dessin.PC if e["id"] == PC else dessin.SON,
+                 "detail": (e["titre"] or ETATS[e["etat"]]) if e["etat"] in ETATS else "Inactive"}
+                for e in self._lieux() if e["pret"] and e["id"] != ident]
 
     def _piloter(self, ident, action, valeur=None):
         (self.pc if ident == PC else self.enceintes).commander(ident, action, valeur)
@@ -582,6 +589,24 @@ class Fenetre(ctk.CTk):
         if titres:
             self._playlists[ident] = Playlist(titres, rang, 1 if ident == PC else MARGE)  # sur le PC, tout le titre s'entend
             self._demander_titre(ident)
+
+    def _envoyer_playlist(self, ident, vers):
+        """Continue la playlist sur une autre enceinte, au début du titre en cours."""
+        playlist = self._playlists.pop(ident, None)
+        if not playlist:
+            return self.dire("Ta playlist est déjà arrêtée. Relance-la depuis l'enceinte de ton choix.", erreur=True)
+
+        def arreter():
+            try:
+                self._piloter(ident, "stop")
+            except OverDomoError:
+                pass  # enceinte débranchée entre-temps : la playlist continue quand même ailleurs
+
+        def continuer(_):
+            self._choisir_enceinte(vers)
+            self._enchainer(vers, playlist.titres, playlist.rang)
+
+        self.tache(arreter, fini=continuer)
 
     def _avancer(self, ident, pas, bouton=None):
         playlist = self._playlists[ident]
@@ -700,6 +725,7 @@ class Fenetre(ctk.CTk):
                 self._montrer(bouton, bool(etat), side="left", padx=(8, 0))
             l["position"], l["duree"] = e["position"], e["duree"]
             deplacable, playlist = bool(etat) and e["deplacable"], self._playlists.get(e["id"])
+            self._montrer(l["envoyer"], bool(playlist), side="left", padx=(8, 0))
             self._montrer(l["lecture"], bool(etat) and (deplacable or e["suivant"] or e["precedent"] or bool(playlist)),
                           fill="x", pady=(6, 0))
             for cle, visible in (("precedent", e["precedent"] or playlist), ("suivant", e["suivant"] or playlist), ("reculer", deplacable),
