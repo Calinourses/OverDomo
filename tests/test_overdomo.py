@@ -1,4 +1,5 @@
 import base64
+import gc
 import hashlib
 import io
 import itertools
@@ -31,13 +32,14 @@ from google.oauth2.credentials import Credentials
 
 from overdomo import OverDomoError, config, misesajour, systeme
 from overdomo import appareils as ap
-from overdomo import annuaires, ecoute, ordinateur, recherche, youtube
+from overdomo import annuaires, dessin, ecoute, ordinateur, recherche, youtube
 from overdomo.dessin import Bouton, Choix, Tuile
 from overdomo.assistant import SCOPES, Assistant, html_en_texte
 from overdomo.compte import IDENTITE
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
 from overdomo.importation import Importation
+from overdomo.page_playlist import PagePlaylist
 from overdomo.ordinateur import Ordinateur
 from overdomo.playlist import ECHEC, INTERROMPUE, SUIVANT, Playlist
 from overdomo.themes import THEMES
@@ -522,6 +524,12 @@ class TestAnnuaires(unittest.TestCase):
             self.assertTrue(all(a != b for a, b in zip(ordre, ordre[1:])), ordre)
         self.assertEqual(len(annuaires._alterner([{"artiste": "A"}] * 3)), 3)
         self.assertEqual(annuaires.composer([]), [])
+        # Un chanteur de plus : les titres gardés cèdent juste assez de place.
+        dix = [annuaires._choix("artiste", f"C{i}", ident=i) for i in range(10, 20)]
+        nouvelle = annuaires.composer(dix, l)
+        self.assertEqual({t["id"] for t in nouvelle}, {t["id"] for t in l})
+        nouvelle = annuaires.composer([*dix, annuaires._choix("artiste", "Deux", ident=2)], l)
+        self.assertEqual((len(nouvelle), sum(t in l for t in nouvelle), sum(t["artiste"] == "Deux" for t in nouvelle)), (200, 182, 18))
 
 
 class TestPlaylist(unittest.TestCase):
@@ -843,99 +851,201 @@ class TestYouTube(unittest.TestCase):
         self.assertFalse(self.y.active)
 
 
+class FauxYouTube:
+    """Se comporte comme l'accès officiel de YouTube, avec une seule playlist."""
+
+    def __init__(self):
+        self.fiche, self.elements, self.demandes, self.refus, self.numero = None, [], [], [], 0
+
+    def __call__(self, methode, adresse, params, json, headers, timeout):
+        quoi = adresse.rsplit("/", 1)[1]
+        self.demandes.append(f"{methode} {quoi}")
+        refus = self.refus.pop(0) if self.refus else None  # refus prévus ; None laisse passer
+        if not refus and quoi == "playlistItems" and methode != "DELETE" and not self.fiche:
+            refus = 404, "playlistNotFound"
+        if refus:
+            return MagicMock(ok=False, status_code=refus[0],
+                             **{"json.return_value": {"error": {"errors": [{"reason": refus[1]}]}}})
+        return MagicMock(ok=True, **{"json.return_value": getattr(self, f"{methode.lower()}_{quoi}")(params, json) or {}})
+
+    def post_playlists(self, params, json):
+        self.fiche, self.elements = {**json["snippet"], "prive": json["status"]["privacyStatus"]}, []
+        return {"id": "PL1"}
+
+    def get_playlists(self, params, json):
+        return {"items": [{"snippet": self.fiche}] if self.fiche else []}
+
+    def put_playlists(self, params, json):
+        self.fiche = {"prive": self.fiche["prive"], **json["snippet"]}
+
+    def post_playlistItems(self, params, json):
+        self.ajouter(json["snippet"]["resourceId"]["videoId"])
+
+    def ajouter(self, video):
+        self.numero += 1
+        self.elements.append((f"E{self.numero}", video))
+
+    def get_playlistItems(self, params, json):
+        debut = int(params.get("pageToken", 0))
+        page = [{"id": e, "snippet": {"resourceId": {"videoId": v}}}
+                for e, v in self.elements[debut:debut + 2]]
+        return {"items": page, **({"nextPageToken": str(debut + 2)} if debut + 2 < len(self.elements) else {})}
+
+    def delete_playlistItems(self, params, json):
+        self.elements = [e for e in self.elements if e[0] != params["id"]]
+
+    def videos(self):
+        return [e[1] for e in self.elements]
+
+
 class TestImportation(unittest.TestCase):
     def setUp(self):
-        self.compte, self.page, self.demandes, self.refus = MagicMock(expire=False), MagicMock(), [], []
+        self.compte, self.page, self.yt = MagicMock(expire=False), MagicMock(), FauxYouTube()
         self.compte.entete.return_value = {"Authorization": "Bearer x"}
-        self.page.trouver.side_effect = lambda nom, artiste: None if nom == "Absent" else f"id-{nom}"
+        self.page.trouver.side_effect = lambda nom, artiste: None if nom == "Absent" else f"v{nom}"
         self.attentes = patch("overdomo.importation.time.sleep").start()
-        patch("overdomo.importation.requests.post", self.repondre).start()
+        patch("overdomo.importation.requests.request", self.yt).start()
         self.addCleanup(patch.stopall)
         self.addCleanup(Path(config.DOSSIER, "import.json").unlink, missing_ok=True)
 
-    def repondre(self, adresse, params, json, headers, timeout):
-        """Un refus prévu, ou None pour laisser passer ; ensuite tout passe."""
-        self.demandes.append((adresse.rsplit("/", 1)[1], json["snippet"]))
-        refus = self.refus.pop(0) if self.refus else None
-        if not refus:
-            return MagicMock(ok=True, **{"json.return_value": {"id": "PL1"}})
-        return MagicMock(ok=False, status_code=refus[0], **{"json.return_value": {"error": {"errors": [{"reason": refus[1]}]}}})
-
-    def ajoutes(self):
-        return [s["resourceId"]["videoId"] for quoi, s in self.demandes if quoi == "playlistItems"]
+    def nouvelle(self):
+        return Importation(self.compte, self.page)
 
     @staticmethod
     def titres(*noms):
-        return [{"nom": n, "artiste": "A", "type": "titre"} for n in noms]
+        return [{**annuaires._choix("titre", n), "artiste": "A", "artiste_id": 1} for n in noms]
 
-    def test_envoi(self):
-        i = Importation(self.compte, self.page)
-        self.assertTrue(i.envoyer(self.titres("T1", "Absent", "T1", "T2")))
-        self.assertEqual([d[0] for d in self.demandes], ["playlists", "playlistItems", "playlistItems"])
-        self.assertEqual((self.ajoutes(), self.demandes[1][1]["playlistId"]), (["id-T1", "id-T2"], "PL1"))
-        self.assertEqual((i.suivi["introuvables"], i.suivi["reste"], i.en_cours), (["Absent de A"], [], False))
-        self.page.liberer.assert_called_once()
+    def test_premier_envoi_puis_mise_a_jour(self):
+        i = self.nouvelle()
+        self.assertTrue(i.mettre_a_jour(self.titres("T1", "Absent", "T2", "T3"), "Mes chansons"))
+        self.assertEqual((self.yt.videos(), self.yt.fiche["title"], self.yt.fiche["prive"]),
+                         (["vT1", "vT2", "vT3"], "Mes chansons", "private"))
+        self.assertEqual(i.bilan(self.titres("T1", "Absent", "T2", "T3")), ([], [], ["Absent de A"]))
+        # L'utilisateur ajoute un titre et en retire un autre, sur YouTube : OverDomo n'y touche pas.
+        self.yt.ajouter("à moi")
+        self.yt.elements = [e for e in self.yt.elements if e[1] != "vT3"]
+        self.yt.demandes.clear()
+        self.page.trouver.reset_mock()
+        i, titres = self.nouvelle(), self.titres("T2", "Absent", "T3", "T4")  # après un redémarrage
+        ajouts, retraits, _ = i.bilan(titres)
+        self.assertEqual(([t["nom"] for t in ajouts], retraits), (["T4"], ["vT1"]))
+        self.assertTrue(i.mettre_a_jour(titres))
+        self.assertEqual(self.yt.videos(), ["vT2", "à moi", "vT4"])
+        self.assertEqual(self.yt.demandes, ["GET playlists", "POST playlistItems", "GET playlistItems", "GET playlistItems",
+                                            "DELETE playlistItems"])
+        self.page.trouver.assert_called_once_with("T4", "A")  # les autres sont déjà connus
+        self.assertEqual((i.bilan(titres)[:2], i.en_cours), (([], []), False))
+
+    def test_renommer(self):
+        i = self.nouvelle()
+        i.mettre_a_jour(self.titres("T1"))
+        self.yt.fiche["description"] = "Écrite sur YouTube"
+        i.renommer("Pour la route")
+        self.assertEqual((self.yt.fiche["title"], self.yt.fiche["description"], self.nouvelle().suivi["nom"]),
+                         ("Pour la route", "Écrite sur YouTube", "Pour la route"))
+        self.yt.fiche["title"] = "Changé sur YouTube"
+        i.mettre_a_jour(self.titres("T1"))
+        self.assertEqual((i.suivi["nom"], self.yt.fiche["title"]), ("Changé sur YouTube", "Changé sur YouTube"))
+        i.mettre_a_jour(self.titres("T1"), "Encore un")
+        self.assertEqual(self.yt.fiche["title"], "Encore un")
+        self.yt.fiche = None  # supprimée sur YouTube
+        with self.assertRaisesRegex(OverDomoError, "n'est plus dans ton compte"):
+            i.renommer("Trop tard")
+        self.assertTrue(i.mettre_a_jour(self.titres("T1", "T2")))  # une nouvelle la remplace, avec le même nom
+        self.assertEqual((self.yt.videos(), self.yt.fiche["title"]), (["vT1", "vT2"], "Encore un"))
 
     def test_reprise_le_lendemain(self):
-        """La limite du jour arrête l'envoi ; même après un redémarrage, il reprend au même titre, dans la même playlist."""
-        self.refus = [None, None, (403, "quotaExceeded")]
+        """La limite du jour coupe la mise à jour ; même après un redémarrage, elle continue où elle en était."""
+        titres = self.titres("T1", "T2", "T3")
+        self.yt.refus = [None, None, (403, "quotaExceeded")]
         with self.assertRaisesRegex(OverDomoError, "demain"):
-            Importation(self.compte, self.page).envoyer(self.titres("T1", "T2", "T3"))
-        i = Importation(self.compte, self.page)
-        self.assertEqual([t["nom"] for t in i.suivi["reste"]], ["T2", "T3"])
-        self.assertTrue(i.envoyer())
-        self.assertEqual(self.ajoutes(), ["id-T1", "id-T2", "id-T2", "id-T3"])
-        self.assertEqual(sum(d[0] == "playlists" for d in self.demandes), 1)
+            self.nouvelle().mettre_a_jour(titres)
+        i = self.nouvelle()
+        self.assertEqual([t["nom"] for t in i.bilan(titres)[0]], ["T2", "T3"])
+        self.assertTrue(i.mettre_a_jour(titres))
+        self.assertEqual((self.yt.videos(), self.yt.demandes.count("POST playlists")), (["vT1", "vT2", "vT3"], 1))
+
+    def test_ancien_envoi(self):
+        """La version 2026.12.30.115 ne gardait que les vidéos : les titres se relisent sur YouTube, sans rien renvoyer."""
+        kyo = annuaires._choix("artiste", "Kyo", ident=44)
+        self.yt.fiche = {"title": "OverDomo · 30/12/2026", "prive": "private"}
+        fiches = {"v1": ("Dernière danse (Version longue)", "Kyo - Topic"), "v2": ("Rareté", "Kyo - Topic"), "v3": ("Reprise", "Inconnu")}
+        for video in fiches:
+            self.yt.ajouter(video)
+        config.ecrire(config.DOSSIER / "import.json", json.dumps({
+            "nom": "OverDomo · 30/12/2026", "playlist": "PL1", "total": 4, "ajoutes": ["v1", "v2", "v3"], "introuvables": [],
+            "reste": [{"nom": "Le Graal", "artiste": "Kyo"}]}))
+        connus = [{**annuaires._choix("titre", n, ident=k), "artiste": "Kyo", "artiste_id": 44}
+                  for k, n in enumerate(("Dernière danse", "Le Graal"), 1)]
+        i = self.nouvelle()
+        self.assertTrue(i.a_retrouver)
+
+        def lire(adresse, params, timeout):
+            titre, chaine = fiches[params["url"][-2:]]
+            return MagicMock(ok=True, **{"json.return_value": {"title": titre, "author_name": chaine}})
+
+        with patch.object(annuaires, "_titres_de", return_value=connus), patch("overdomo.importation.requests.get", lire):
+            titres = i.retrouver([kyo])
+        self.assertEqual(self.yt.demandes, [])  # hors de la limite du jour
+        self.assertEqual([(t["nom"], t["artiste_id"]) for t in titres], [("Dernière danse", 44), ("Rareté", 44), ("Le Graal", 44)])
+        i.garder()
+        i = self.nouvelle()
+        self.assertFalse(i.a_retrouver)
+        ajouts, retraits, _ = i.bilan(titres)
+        self.assertEqual(([t["nom"] for t in ajouts], retraits), (["Le Graal"], ["v3"]))  # v3 : pas d'un chanteur favori
+        self.assertTrue(i.mettre_a_jour(titres))
+        self.assertEqual(self.yt.videos(), ["v1", "v2", "vLe Graal"])
 
     def test_refus(self):
-        i = Importation(self.compte, self.page)
+        i = self.nouvelle()
         for raison, code, attendu in (("accessNotConfigured", 403, "Activer YouTube"), ("youtubeSignupRequired", 401, "chaîne"),
                                       ("forbidden", 403, "forbidden")):
-            self.refus = [(code, raison)]
+            self.yt.refus = [(code, raison)]
             with self.assertRaisesRegex(OverDomoError, attendu):
-                i.envoyer(self.titres("T1"))
-            self.assertEqual((len(i.suivi["reste"]), i.en_cours, self.compte.expire), (1, False, False))
+                i.mettre_a_jour(self.titres("T1"))
+            self.assertEqual((len(i.bilan(self.titres("T1"))[0]), i.en_cours, self.compte.expire), (1, False, False))
         self.attentes.assert_not_called()
         # Passagers : redemandés. Déjà dans la playlist : c'est fait. Un titre refusé n'arrête pas les autres.
-        self.refus = [(503, "backendError"), None, (409, "aborted"), (404, "playlistNotFound"), None,
-                      (409, "videoAlreadyInPlaylist"), (404, "videoNotFound"), None]
-        self.assertTrue(i.envoyer(self.titres("T1", "T2", "T3", "T4")))
-        self.assertEqual((i.suivi["ajoutes"], i.suivi["introuvables"]), (["id-T1", "id-T2", "id-T4"], ["T3 de A"]))
+        self.yt.refus = [(503, "backendError"), None, (409, "aborted"), (404, "playlistNotFound"), None,
+                         (409, "videoAlreadyInPlaylist"), (404, "videoNotFound"), None]
+        titres = self.titres("T1", "T2", "T3", "T4")
+        self.assertTrue(i.mettre_a_jour(titres))
+        self.assertEqual((i.suivi["mis"], i.bilan(titres)[2]), (["vT1", "vT2", "vT4"], ["T3 de A"]))
         self.assertEqual(self.attentes.call_count, 3)
         # Tous refusés : inutile de continuer.
-        self.refus = [None, *[(400, "invalide")] * 9]
+        self.yt.refus = [None, *[(400, "invalide")] * 9]
         with self.assertRaisesRegex(OverDomoError, "invalide"):
-            i.envoyer(self.titres(*"abcdef"))
-        self.assertEqual(len(i.suivi["reste"]), 4)
-        # Playlist supprimée : la suite va dans une nouvelle.
-        self.refus = [(404, "playlistNotFound")] * 4
-        with self.assertRaisesRegex(OverDomoError, "n'est plus dans ton compte"):
-            i.envoyer()
-        self.demandes.clear()
-        self.assertTrue(i.envoyer())
-        self.assertEqual([d[0] for d in self.demandes], ["playlists", *["playlistItems"] * 4])
-        self.refus = [(401, "authError")]
+            i.mettre_a_jour([*titres, *self.titres(*"abcdef")])
+        self.assertEqual(len(i.bilan([*titres, *self.titres(*"abcdef")])[0]), 4)
+        self.yt.refus = [(401, "authError")]
         with self.assertRaisesRegex(OverDomoError, "expiré"):
-            i.envoyer(self.titres("T1"))
+            i.mettre_a_jour(titres)
         self.assertTrue(self.compte.expire)
 
     def test_arret(self):
-        i, cherche, suite = Importation(self.compte, self.page), threading.Event(), threading.Event()
+        i, cherche, suite = self.nouvelle(), threading.Event(), threading.Event()
         self.page.trouver.side_effect = lambda *_: (cherche.set(), suite.wait(5), "id")[2]
         with ThreadPoolExecutor() as fils:
-            envoi = fils.submit(i.envoyer, self.titres("T1", "T2"))
+            envoi = fils.submit(i.mettre_a_jour, self.titres("T1", "T2"))
             cherche.wait(5)
-            self.assertTrue(i.en_cours)
-            with self.assertRaisesRegex(OverDomoError, "déjà en cours"):
-                i.envoyer(self.titres("T3"))
+            self.assertEqual(i.avancement, (0, 2))
+            for autre in (lambda: i.mettre_a_jour(self.titres("T3")), lambda: i.renommer("Autre")):
+                with self.assertRaisesRegex(OverDomoError, "déjà en cours"):
+                    autre()
             i.arreter()
             suite.set()
             self.assertFalse(envoi.result(5))
-        self.assertEqual((self.demandes, len(i.suivi["reste"]), i.en_cours), ([], 2, False))
+        self.assertEqual((self.yt.demandes, len(i.bilan(self.titres("T1", "T2"))[0]), i.en_cours), ([], 2, False))
         self.page.arreter.assert_called_once()
 
 
 class TestFenetre(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Sans mainloop, une image de Tk libérée par le ramasse-miettes dans une tâche de fond bloquerait cette tâche.
+        gc.disable()
+        cls.addClassCleanup(gc.enable)
+
     def setUp(self):
         self.assistant, self.enceintes, self.maj = MagicMock(), MagicMock(), MagicMock(disponible=None)
         self.assistant.connecte.return_value, self.assistant.expire = True, False
@@ -968,7 +1078,10 @@ class TestFenetre(unittest.TestCase):
         self.assertEqual(self.erreurs, [])
         if self.f._ouverte():
             self.f.destroy()
-        Path(config.DOSSIER, "config.json").unlink(missing_ok=True)
+        for fichier in ("config.json", "playlist.json", "import.json"):
+            Path(config.DOSSIER, fichier).unlink(missing_ok=True)
+        del self.f
+        gc.collect()
 
     def attendre(self, condition):
         fin = time.time() + 5
@@ -1669,20 +1782,21 @@ class TestFenetre(unittest.TestCase):
             l["stop"].invoke()
             self.attendre(lambda: self.enceintes.commander.called)
             self.assertEqual(self.f._playlists, {})
-            salon._agir("ouvrir", choix)  # la même, à partir d'un titre
-            self.assertEqual(list(self.cases(salon)), ["Envoyer dans YouTube Music", "Composer une autre playlist", "T0", "T1", "T2"])
-            salon._agir("lancer", titres[2])
+            salon._agir("ouvrir", choix)  # sa page ; la même, à partir d'un titre
+            page = self.page_playlist()
+            self.assertEqual(list(self.cases(page)), ["T0", "T1", "T2"])
+            page._agir("lancer", 2)
             self.attendre(lambda: demandes[-1] == demande(2))
             self.assertEqual(composer.call_count, 1)
             etat.update(titre="A2 · T2", position=1.0)
             self.attendre(lambda: not self.f._playlists["u1"]._attente)
             etat["position"] = 199.0
             self.attendre(lambda: "terminée" in self.messages[-1])
-            salon._agir("lancer", self.cases(salon)["Composer une autre playlist"]["valeur"])
-            self.attendre(lambda: composer.call_count == 2)
-            salon._agir("lancer", titres[0])
+            page.b_titres.invoke()
+            self.attendre(lambda: composer.call_count == 2 and not self.f.compose)
+            self.assertEqual(composer.call_args.args[1], ())  # rien à garder
+            page._agir("lancer", 0)
             self.assertIn("u1", self.f._playlists)
-            self.attendre(lambda: not salon._occupe)
             salon.choisir("Radio")
             salon._agir("lancer", connu("FIP"))  # une autre écoute arrête la playlist
             self.assertEqual(self.f._playlists, {})
@@ -1813,37 +1927,99 @@ class TestFenetre(unittest.TestCase):
             self.assertEqual((self.f._playlists[vers].titres, self.f._playlists[vers].rang), (titres, 4))
             ici = vers
 
-    def test_playlist_vers_youtube(self):
-        compte, page = self.importation.compte, self.importation.page
-        self.addCleanup(Path(config.DOSSIER, "import.json").unlink, missing_ok=True)
-        salon, _ = self.deux_enceintes()
-        r = salon["recherche"]
-        self.f.playlist = [{**annuaires._choix("titre", f"T{i}", ident=i), "artiste": "A", "artiste_id": 1} for i in range(3)]
-        r._montrer_playlist(self.f.playlist)
-        r._agir("lancer", self.cases(r)[recherche.ENVOI["nom"]]["valeur"])
+    def page_playlist(self):
+        self.f._aller("Playlist")
+        return next(e for e in self.f.page.winfo_children() if isinstance(e, PagePlaylist))
+
+    @staticmethod
+    def titres(*noms):
+        return [{**annuaires._choix("titre", n, ident=i), "artiste": "A", "artiste_id": 1} for i, n in enumerate(noms)]
+
+    def test_page_playlist(self):
+        self.deux_enceintes()
+        page = self.page_playlist()
+        self.assertEqual((page.l_titres.cget("text"), page.b_titres.cget("text")), ("Ta playlist est vide", "Choisir des chanteurs"))
+        page.b_titres.invoke()
+        self.assertEqual((self.f._onglet, self.f._lignes["u1"]["recherche"].categorie), ("Son", "Musique"))
+
+        self.f.favoris = [annuaires._choix("artiste", "A", ident=1)]
+        with patch.object(annuaires, "composer", return_value=self.titres("T0", "T1", "T2")) as composer:
+            page = self.page_playlist()
+            self.attendre(lambda: page.l_titres.cget("text") == "3 titres")
+            self.assertEqual(page.l_chanteurs.cget("text"), "de A")
+            self.assertEqual(config.charger_playlist()["chanteurs"], [1])
+            self.page_playlist()  # rien n'a changé
+            composer.assert_called_once()
+            self.f.favoris.append(annuaires._choix("artiste", "B", ident=2))
+            page = self.page_playlist()  # elle suit les favoris, en gardant ses titres
+            self.attendre(lambda: composer.call_count == 2 and not self.f.compose)
+            self.assertEqual(composer.call_args.args[1], self.titres("T0", "T1", "T2"))
+
+        self.attendre(lambda: "Salon" in dict(self.boutons(page)))
+        dict(self.boutons(page))["Salon"].invoke()
+        self.attendre(lambda: "u1" in self.f._playlists and page.c_lecture.winfo_manager())
+        self.assertIn("1 / 3 : T0 de A", page.l_lecture.cget("text"))
+        dict(self.boutons(page))["Suivant"].invoke()
+        self.attendre(lambda: "2 / 3 : T1 de A" in page.l_lecture.cget("text"))
+        self.attendre(lambda: [c["icone"] == dessin.HAUT_PARLEUR for c in self.cases(page).values()] == [False, True, False])
+        dict(self.boutons(page))["Cuisine"].invoke()  # la playlist s'y déplace, au même titre
+        self.attendre(lambda: list(self.f._playlists) == ["u2"])
+        self.assertEqual(self.f._playlists["u2"].rang, 1)
+        page._agir("lancer", 2)  # là où elle joue
+        self.assertEqual((list(self.f._playlists), self.f._playlists["u2"].rang), (["u2"], 2))
+        self.enceintes.commander.reset_mock()
+        dict(self.boutons(page))["Arrêter"].invoke()
+        self.attendre(lambda: self.enceintes.commander.called)
+        self.assertEqual((self.enceintes.commander.call_args.args, self.f._playlists), (("u2", "stop", None), {}))
+
+    def test_playlist_sur_youtube(self):
+        compte, recherche_ = self.importation.compte, self.importation.page
+        yt = FauxYouTube()
+        self.f.playlist, self.f._chanteurs = self.titres("T0", "T1", "T2"), [1]
+        page = self.page_playlist()
+        self.assertFalse(page.c_youtube.winfo_manager())
+        self.assertEqual(page.b_compte.cget("text"), "Connecter mon compte")
+        page.b_compte.invoke()
         boutons = dict(self.boutons(self.f.page))
         self.assertLessEqual({"Se connecter", "Activer YouTube", "Ouvrir Audience"}, set(boutons))
-        self.assertNotIn("Envoyer 3 titres", boutons)
         compte.connecter.side_effect = lambda adresse: setattr(compte.connecte, "return_value", True)
         boutons["Se connecter"].invoke()
-        self.attendre(lambda: "Envoyer 3 titres" in dict(self.boutons(self.f.page)))
-        self.assertNotIn("Se connecter", dict(self.boutons(self.f.page)))
+        self.attendre(lambda: any(isinstance(e, PagePlaylist) for e in self.f.page.winfo_children()))  # retour tout seul
+        page = next(e for e in self.f.page.winfo_children() if isinstance(e, PagePlaylist))
+        self.attendre(lambda: page.b_envoyer.cget("text") == "Envoyer")
+        self.assertFalse(page.b_renommer.winfo_manager())
+        self.assertEqual(page.nom.get(), "Ma playlist OverDomo")
 
         suite = threading.Event()
-        page.trouver.side_effect = lambda nom, _: (suite.wait(5), nom)[1]
-        with patch("overdomo.importation.requests.post") as envoyer:
-            envoyer.return_value.json.return_value = {"id": "PL1"}
-            dict(self.boutons(self.f.page))["Envoyer 3 titres"].invoke()
-            self.attendre(lambda: "Arrêter l'envoi" in dict(self.boutons(self.f.page)))
+        recherche_.trouver.side_effect = lambda nom, _: (suite.wait(5), nom if nom != "T1" else None)[1]
+        with patch("overdomo.importation.requests.request", yt):
+            page.nom.delete(0, "end")
+            page.nom.insert(0, "Mes  <chansons>")
+            page.b_envoyer.invoke()
+            self.attendre(lambda: page.b_envoyer.cget("text") == "Arrêter" and "0 sur 3" in page.l_youtube.cget("text"))
             suite.set()
-            self.attendre(lambda: "Ta playlist est dans YouTube Music : 3 titres." in self.messages)
-            self.attendre(lambda: "Voir dans YouTube Music" in dict(self.boutons(self.f.page)))
+            self.attendre(lambda: any("à jour sur YouTube Music. Introuvable : T1 de A" in m for m in self.messages))
+            self.assertEqual((yt.videos(), yt.fiche["title"]), (["T0", "T2"], "Mes chansons"))
+            self.attendre(lambda: page.l_youtube.cget("text") == "À jour (1 introuvable)" and page.b_renommer.winfo_manager())
+
+            page.nom.delete(0, "end")
+            page.nom.insert(0, "Pour la route")
+            page.b_renommer.invoke()
+            self.attendre(lambda: "« Pour la route »" in self.messages[-1])
+            self.assertEqual((yt.fiche["title"], page.nom.get()), ("Pour la route", "Pour la route"))
+            page.b_renommer.invoke()
+            self.assertIn("Écris le nouveau nom", self.messages[-1])
+
+            self.f.playlist = self.titres("T0", "T3")
+            self.attendre(lambda: page.l_youtube.cget("text") == "Titres : 1 à ajouter, 1 à retirer")
+            page.b_envoyer.invoke()
+            self.attendre(lambda: yt.videos() == ["T0", "T3"])
+            self.attendre(lambda: page.l_youtube.cget("text") == "À jour")
         with patch("webbrowser.open") as ouvrir:
-            dict(self.boutons(self.f.page))["Voir dans YouTube Music"].invoke()
+            page.b_voir.invoke()
         ouvrir.assert_called_once_with("https://music.youtube.com/playlist?list=PL1")
-        dict(self.boutons(self.f.page))["‹  Retour"].invoke()
-        self.assertTrue(self.f._page_enceintes.winfo_manager())
-        self.assertIn(recherche.ENVOI["nom"], self.cases(r))  # la playlist est restée ouverte
+        self.f.playlist = self.titres(*(f"N{i}" for i in range(200)))
+        self.attendre(lambda: page.l_youtube.cget("text") == "Titres : 200 à ajouter, 2 à retirer, en 2 jours")
 
     def test_favori_retire_des_propositions(self):
         salon = self.deux_enceintes()[0]["recherche"]

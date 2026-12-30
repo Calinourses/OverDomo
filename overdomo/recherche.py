@@ -10,8 +10,6 @@ ICONES = {"radio": dessin.RADIO, "google": dessin.RADIO, "podcast": dessin.MICRO
 SORTIES = {"type": "sorties", "nom": "Où veux-tu écouter ?"}
 LIEUX = {"type": "lieux", "nom": "Où veux-tu continuer ta playlist ?"}
 PLAYLIST = {"type": "playlist", "nom": "Ma playlist", "raison": "Tes chanteurs favoris"}
-AUTRE = {"type": "autre", "nom": "Composer une autre playlist"}
-ENVOI = {"type": "envoi", "nom": "Envoyer dans YouTube Music"}
 INVITES = {"Radio": "Nom ou style de radio…", "Podcast": "Nom ou style de podcast…", "Musique": "Artiste ou titre…"}
 FAVORIS = {"Radio": ("Mes radios", "d'une radio"), "Podcast": ("Mes podcasts", "d'un podcast"),
            "Musique": ("Mes artistes et titres", "d'un artiste ou d'un titre")}  # titre, et quoi étoiler
@@ -128,10 +126,6 @@ class Recherche(ctk.CTkFrame):
             return [{"titre": LIEUX["nom"], "retour": True, "aide": "Aucune autre enceinte n'est prête.", "cases": [
                 {"icone": lieu["icone"], "nom": lieu["nom"], "detail": lieu["detail"], "valeur": lieu}
                 for lieu in self._emission[1] or ()]}]
-        if self._emission and self._emission[0] is PLAYLIST:
-            autre = {"icone": dessin.ACTUALISER, "nom": AUTRE["nom"], "detail": "D'autres titres de tes chanteurs", "valeur": AUTRE}
-            envoi = {"icone": dessin.ENVOI, "nom": ENVOI["nom"], "detail": "La retrouver sur tous tes appareils", "valeur": ENVOI}
-            return [{"titre": PLAYLIST["nom"], "retour": True, "cases": [envoi, autre, *map(self._case, self._emission[1])]}]
         if self._emission:
             choix, episodes = self._emission
             return [{"titre": choix["nom"], "retour": True, "colonnes": 1, "aide": "Chargement des épisodes…", "cases": [
@@ -175,14 +169,10 @@ class Recherche(ctk.CTkFrame):
             self._emission = None
             self.montrer()
             self._envoyer(valeur["id"])
-        elif valeur is ENVOI:
-            self.fenetre._ouvrir(("import",))
-        elif valeur is AUTRE or valeur is PLAYLIST and action == "ouvrir":
-            self._composer(self._montrer_playlist, valeur is AUTRE)
+        elif valeur is PLAYLIST and action == "ouvrir":
+            self.fenetre._aller("Playlist")
         elif valeur is PLAYLIST:
-            self._composer(self._enchainer)
-        elif self._emission and self._emission[0] is PLAYLIST:
-            self._enchainer(self._emission[1], self._emission[1].index(valeur))  # à partir de ce titre
+            self.fenetre.preparer_playlist(self._enchainer)
         elif action == "ouvrir":
             self._ouvrir(valeur)
         elif "jour" in valeur:
@@ -220,26 +210,6 @@ class Recherche(ctk.CTkFrame):
                 self._occupe = False
 
         self.fenetre.tache(executer, fini=fini)
-
-    def _composer(self, fini, autre=False):
-        """Donne la playlist à fini : la dernière composée, ou une nouvelle."""
-        if self.fenetre.playlist and not autre:
-            return fini(self.fenetre.playlist)
-        favoris = self.fenetre.favoris_de("Musique")
-
-        def composee(titres):
-            self.fenetre.playlist = titres
-            if not titres:
-                self.fenetre.dire("Aucun titre trouvé pour ces favoris.", erreur=True)
-            elif self.winfo_exists():
-                self.fenetre.dire("")
-                fini(titres)
-
-        self._faire("Je compose ta playlist…", lambda: annuaires.composer(favoris), composee)
-
-    def _montrer_playlist(self, titres):
-        self._emission = PLAYLIST, titres
-        self.montrer()
 
     def _jouer(self, annonce, trouver):
         self._enchainer(())

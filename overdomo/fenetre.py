@@ -15,6 +15,7 @@ from . import VERSION, OverDomoError, annuaires, config, ecoute, systeme
 from . import appareils as ap
 from . import dessin
 from .ordinateur import PC
+from .page_playlist import PagePlaylist
 from .playlist import ECHEC, MARGE, SUIVANT, Playlist
 from .recherche import Recherche
 from .themes import DEFAUT, THEMES
@@ -25,6 +26,7 @@ ETATS = {"PLAYING": "Lecture", "PAUSED": "En pause", "BUFFERING": "Chargement"}
 POLICE = dessin.POLICE
 PAGES = {  # onglet : icône, sous-titre
     "Son": (dessin.SON, "Radios, podcasts et musique, sur tes enceintes ou ton PC"),
+    "Playlist": (dessin.LISTE, "Tes chanteurs favoris, sur tes enceintes et sur YouTube Music"),
     "Lumière": (dessin.LAMPE, "Lampes de la maison, pièce par pièce"),
     "Autres": (dessin.PRISE, "Climatiseurs, télévisions et prises"),
     "Réglages": (dessin.REGLER, "Apparence, compte et appareils"),
@@ -106,7 +108,9 @@ class Fenetre(ctk.CTk):
         self._enceinte = config.charger()["enceinte"]  # enceinte choisie dans l'onglet Son, ou PC
         self._nouveaux = None  # (phrase, comptes) si des appareils sont apparus
         self._minuteurs = {}  # enceinte : heure de l'arrêt automatique
-        self.playlist, self._playlists = None, {}  # la dernière composée, et celles en cours par enceinte
+        gardee = config.charger_playlist()
+        self.playlist, self._chanteurs, self.compose = gardee["titres"], gardee["chanteurs"], False  # compose : en préparation
+        self._playlists = {}  # enceinte : lecture en cours de « Ma playlist »
         self.title("OverDomo")
         self.iconbitmap(str(ICONE))
         self.geometry("1100x800")
@@ -325,6 +329,8 @@ class Fenetre(ctk.CTk):
             getattr(self, f"_page_{vue[0]}")(*vue[1:])
         elif self._onglet == "Son":
             self._montrer_enceintes()
+        elif self._onglet == "Playlist":
+            PagePlaylist(self.page, self).pack(fill="both", expand=True)
         elif self._onglet == "Réglages":
             self._page_programme()
         elif self._onglet == "Système":
@@ -426,8 +432,6 @@ class Fenetre(ctk.CTk):
         ajout = len(reste) == len(self.favoris)
         self.favoris = [*reste, choix] if ajout else reste
         config.enregistrer({**config.charger(), "favoris": self.favoris})
-        if choix not in (self.playlist or ()):
-            self.playlist = None  # la prochaine suivra les nouveaux favoris
         self.dire(f"{choix['nom']} est dans tes favoris." if ajout else f"{choix['nom']} n'est plus dans tes favoris.")
         self.proposer(annuaires.categorie(choix))
         self._montrer_recherches()
@@ -586,6 +590,37 @@ class Fenetre(ctk.CTk):
                 self.enceintes.commander(e["id"], action, valeur)
 
     # --- Playlist : Google lance un titre à la fois, OverDomo demande le suivant ---
+
+    def preparer_playlist(self, fini, autre=False):
+        """Donne à fini les titres de « Ma playlist ». Elle suit les chanteurs favoris ; autre=True change tous ses titres."""
+        favoris, avant = self.favoris_de("Musique"), self.playlist
+        chanteurs = annuaires.chanteurs(favoris)
+        if avant and not autre and (not chanteurs or set(chanteurs) == set(self._chanteurs)):
+            return fini(avant)
+        if self.compose:
+            return
+        self.compose, envoi = True, self.importation
+
+        def composer():
+            try:
+                perdue = envoi.a_retrouver and not avant and not autre
+                titres = envoi.retrouver(favoris) if perdue else annuaires.composer(favoris, () if autre else avant)
+                if not titres:
+                    raise OverDomoError("Aucun titre trouvé pour ces favoris.")
+                config.enregistrer_playlist(chanteurs, titres)
+                if perdue:
+                    envoi.garder()
+                return titres
+            finally:
+                self.compose = False
+
+        def composee(titres):
+            self.playlist, self._chanteurs = titres, chanteurs
+            self.dire("Ta playlist a suivi tes favoris." if avant and not autre else "")
+            fini(titres)
+
+        self.dire("Je prépare ta playlist…")
+        self.tache(composer, fini=composee)
 
     def _enchainer(self, ident, titres, rang=0):
         """Joue ces titres à la suite sur l'enceinte ; sans titre, arrête seulement de suivre la playlist en cours."""
@@ -1509,83 +1544,28 @@ class Fenetre(ctk.CTk):
         connecter.configure(command=lancer)
         champ.bind("<Return>", lancer)
 
-    def _page_import(self):
-        """Envoi de la playlist dans un compte YouTube Music ; la page se redessine quand l'envoi commence ou finit."""
-        envoi, compte = self.importation, self.importation.compte
-        p, _ = self._formulaire("Ma playlist dans YouTube Music", dessin.ENVOI, None)
+    def _page_youtube(self):
+        """Compte où « Ma playlist » est copiée."""
+        compte = self.importation.compte
+        p, _ = self._formulaire("Compte YouTube Music", dessin.ENVOI, None)
         self._choix_compte(p, compte)
-        suivi, connecte, en_cours = envoi.suivi, compte.connecte(), envoi.en_cours
-
-        def aide(texte):
-            l = self._texte(p, texte, self.t.pale, taille=12)
-            l.configure(justify="left", wraplength=690)
-            l.pack(fill="x", pady=(4, 10))
 
         def etape(texte, bouton, adresse):
             ligne = self._ligne(p, pady=3)
             self._texte(ligne, texte, taille=12).pack(side="left")
             self._bouton(ligne, bouton, lambda: webbrowser.open(adresse), width=170).pack(side="right")
 
-        if not connecte:
-            aide("Choisis le compte où tu écoutes YouTube Music. Le mot de passe se tape sur la page de Google : OverDomo ne le "
-                 "voit jamais.")
-            self._texte(p, "À faire avant, une seule fois", gras=True).pack(fill="x")
-        if not connecte or not suivi["ajoutes"]:
-            etape("Avec le compte de ton projet Google, clique sur « Activer ».", "Activer YouTube",
-                  "https://console.cloud.google.com/apis/library/youtube.googleapis.com")
-        if not connecte:
-            etape("Ajoute ton compte YouTube : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
-                  "https://console.cloud.google.com/auth/audience")
-        else:
-            etat = self._texte(p, gras=True, taille=14)
-            etat.pack(fill="x", pady=(12, 0))
-            if suivi["introuvables"]:
-                aide(f"Pas sur YouTube Music ({len(suivi['introuvables'])}) : " + court(", ".join(suivi["introuvables"]), 200))
-            ligne = self._ligne(p, pady=(8, 4))
-
-            def action(texte, commande, principal=False):
-                b = self._bouton(ligne, texte, commande, principal, width=200)
-                b.pack(side="left", padx=(0, 8))
-                return b
-
-            if en_cours:
-                arreter = action("Arrêter l'envoi", lambda: (envoi.arreter(), arreter.configure(state="disabled")))
-            else:
-                if suivi["reste"]:
-                    action("Continuer l'envoi", self._importer_playlist, True)
-                if self.playlist:
-                    action(f"Envoyer {len(self.playlist)} titres", lambda: self._importer_playlist(self.playlist),
-                           not suivi["reste"])
-            if suivi["playlist"]:
-                action("Voir dans YouTube Music",
-                       lambda: webbrowser.open(f"https://music.youtube.com/playlist?list={suivi['playlist']}"))
-            aide("Une nouvelle playlist privée est créée à chaque envoi. Compte quelques secondes par titre : OverDomo doit rester "
-                 "ouvert, mais tu peux continuer à t'en servir. YouTube accepte environ 199 titres par jour ; s'il en reste, "
-                 "l'envoi se continue le lendemain. Cette limite n'a rien à voir avec les 500 demandes de tes enceintes.")
-
-        def suivre():
-            if not p.winfo_exists():
-                return
-            if (compte.connecte(), envoi.en_cours) != (connecte, en_cours):
-                return self._ouvrir(self._vue)
-            if connecte:
-                s = envoi.suivi
-                fait = f"{s['total'] - len(s['reste'])} titres sur {s['total']}"
-                self._ecrire(etat, f"Envoi en cours : {fait}" if en_cours else f"Envoi interrompu : {fait}" if s["reste"]
-                             else f"Dernier envoi : {len(s['ajoutes'])} titres dans « {s['nom']} »" if s["total"]
-                             else "Ta playlist est prête à partir.")
-            self.after(400, suivre)
-
-        suivre()
-
-    def _importer_playlist(self, titres=None):
-        def fini(complet):
-            s = self.importation.suivi
-            self.dire(f"Ta playlist est dans YouTube Music : {len(s['ajoutes'])} titres." if complet
-                      else "Envoi arrêté. Tu pourras le continuer quand tu veux.")
-
-        self.dire("J'envoie ta playlist dans YouTube Music…")
-        self.tache(lambda: self.importation.envoyer(titres), fini=fini)
+        l = self._texte(p, "OverDomo y crée une playlist privée et la tient à jour, sans toucher aux autres. YouTube accepte environ "
+                        "199 changements par jour. Cette limite n'a rien à voir avec les 500 demandes de tes enceintes."
+                        if compte.connecte() else "Choisis le compte où tu écoutes YouTube Music. Le mot de passe se tape sur la "
+                        "page de Google : OverDomo ne le voit jamais.", self.t.pale, taille=12)
+        l.configure(justify="left", wraplength=690)
+        l.pack(fill="x", pady=(4, 12))
+        self._texte(p, "À faire une seule fois", gras=True).pack(fill="x")
+        etape("1. Avec le compte de ton projet Google, clique sur « Activer ».", "Activer YouTube",
+              f"https://console.cloud.google.com/apis/library/youtube.googleapis.com{config.projet_google()}")
+        etape("2. Ajoute ton compte YouTube : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
+              f"https://console.cloud.google.com/auth/audience{config.projet_google()}")
 
     def _page_compte(self, google):
         maison = google is self.assistant
@@ -1890,7 +1870,8 @@ class Fenetre(ctk.CTk):
                 self.dire(f"Tes enceintes utilisent maintenant {compte or 'ce compte'}.")
                 return self._aller(self._onglet)
             if google is self.importation.compte:
-                return self.dire(f"YouTube est connecté avec {compte or 'ce compte'}. Tu peux envoyer ta playlist.")
+                self.dire(f"YouTube Music est connecté avec {compte or 'ce compte'}.")
+                return self._ouvrir(None) if self._vue == ("youtube",) else None
             self.dire(f"Google est connecté avec {compte}." if compte else "Google est connecté.")
             self._lus.clear()
             self._aller(self._onglet)

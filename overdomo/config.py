@@ -48,6 +48,26 @@ def enregistrer(config: dict) -> None:
     ecrire(DOSSIER / "config.json", json.dumps(config, ensure_ascii=False, indent=2))
 
 
+def charger_playlist() -> dict:
+    """Dernière composition de « Ma playlist », et les chanteurs qu'elle suit."""
+    try:
+        return json.loads((DOSSIER / "playlist.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {"chanteurs": [], "titres": []}
+
+
+def enregistrer_playlist(chanteurs: list[int], titres: list[dict]) -> None:
+    ecrire(DOSSIER / "playlist.json", json.dumps({"chanteurs": chanteurs, "titres": titres}, ensure_ascii=False))
+
+
+def projet_google() -> str:
+    """À ajouter à l'adresse d'une page de Google Cloud pour y ouvrir le projet du client OAuth ; vide s'il est inconnu."""
+    try:
+        return f"?project={json.loads(secret_client().read_text('utf-8'))['installed']['project_id']}"
+    except (OverDomoError, OSError, ValueError, KeyError):
+        return ""
+
+
 def secret_client() -> Path:
     """Fichier OAuth téléchargé depuis la console Google Cloud."""
     for dossier in (DOSSIER, PROJET):
