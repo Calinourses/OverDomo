@@ -103,6 +103,19 @@ class YouTube:
 
     # --- Écoute, hors du fil graphique ---
 
+    def trouver(self, titre: str, artiste: str) -> str | None:
+        """Identifiant de ce titre sur YouTube, sans le jouer ; aucun s'il est introuvable, ou après arreter()."""
+        demande = self._demande = object()
+        with self._verrou:
+            piste = self._trouver(demande, titre, artiste)
+        return piste["id"] if piste else None
+
+    def _trouver(self, demande, titre, artiste):
+        self._ouvrir()
+        self._dans_tk(lambda: setattr(self._page, "is_muted", True))
+        self._naviguer(f"{SITE}search?q={quote(f'{sans_details(titre)} {artiste}'.strip(), safe='')}")
+        return self._chercher(demande, titre, artiste)
+
     def jouer(self, titre: str, artiste: str, melange: bool, regler) -> str:
         """Lance un titre, ou un mélange autour de lui. regler() pose la sortie et le volume, puis rend le son."""
         demande, self._voulu = object(), " · ".join(filter(None, (artiste, titre)))
@@ -116,10 +129,7 @@ class YouTube:
             raise
 
     def _jouer(self, demande, titre, artiste, melange, regler):
-        self._ouvrir()
-        self._dans_tk(lambda: setattr(self._page, "is_muted", True))
-        self._naviguer(f"{SITE}search?q={quote(f'{sans_details(titre)} {artiste}'.strip(), safe='')}")
-        piste = self._chercher(demande, titre, artiste)
+        piste = self._trouver(demande, titre, artiste)
         if self._demande is not demande:
             return ""
         if not piste:
@@ -181,6 +191,12 @@ class YouTube:
         if self._page:
             self._executer(lambda: self._page and not self._visible() and self._page.navigate("about:blank"))
 
+    def liberer(self) -> None:
+        """Ferme la page, sauf si elle attend une réponse de l'utilisateur."""
+        self._demande = None
+        if self._page:
+            self._executer(lambda: None if self._visible() else self.fermer())
+
     def connecter(self) -> None:
         """Montre la page, pour s'y connecter ou répondre à YouTube."""
         with self._verrou:
@@ -206,7 +222,7 @@ class YouTube:
         if accord and site and site != urlsplit(SITE).hostname:
             self._dans_tk(self._montrer)
             raise OverDomoError("YouTube a une question pour toi : réponds dans sa fenêtre, connecte ton compte Premium, "
-                                "ferme-la, puis relance ta musique.")
+                                "ferme-la, puis recommence.")
 
     def _js(self, code):
         return json.loads(self._attendre(lambda: self._page.execute_script_async(code)) or "null")

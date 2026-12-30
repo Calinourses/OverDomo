@@ -85,10 +85,11 @@ class Curseur(ctk.CTkSlider):
 
 
 class Fenetre(ctk.CTk):
-    def __init__(self, assistant, enceintes, pc, maj, son):
+    def __init__(self, assistant, enceintes, pc, maj, son, importation):
         super().__init__()
         self.assistant, self.enceintes, self.pc, self.maj = assistant, enceintes, pc, maj
         self.son = son  # second compte Google, facultatif : celui qui lance la musique et les radios sur les enceintes
+        self.importation = importation  # envoi de la playlist dans YouTube Music
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
@@ -110,7 +111,8 @@ class Fenetre(ctk.CTk):
         self.iconbitmap(str(ICONE))
         self.geometry("1100x800")
         self.minsize(980, 660)
-        pc.youtube.attacher(self, lambda faire: self._resultats.put((None, lambda _: faire(), None, None)))
+        for page in (pc.youtube, importation.page):
+            page.attacher(self, lambda faire: self._resultats.put((None, lambda _: faire(), None, None)))
         self._construire()
         self.after(1000, self._verifier_appareils)
         self._boucle()
@@ -171,6 +173,8 @@ class Fenetre(ctk.CTk):
 
     def destroy(self):
         self._ferme.set()
+        self.importation.arreter()
+        self.importation.page.fermer()
         self.pc.youtube.fermer()
         super().destroy()
 
@@ -317,10 +321,10 @@ class Fenetre(ctk.CTk):
                 enfant.pack_forget()  # gardée : elle suit la lecture en cours
             else:
                 enfant.destroy()
-        if self._onglet == "Son":
-            self._montrer_enceintes()
-        elif isinstance(vue, tuple):
+        if isinstance(vue, tuple):
             getattr(self, f"_page_{vue[0]}")(*vue[1:])
+        elif self._onglet == "Son":
+            self._montrer_enceintes()
         elif self._onglet == "Réglages":
             self._page_programme()
         elif self._onglet == "Système":
@@ -1471,26 +1475,22 @@ class Fenetre(ctk.CTk):
         """Le compte Google à connecter, ou None si tout va bien."""
         return self.assistant if not self.assistant.connecte() else self.son if self.son.expire else None
 
-    def _page_compte(self, google):
-        maison = google is self.assistant
-        p, _ = self._formulaire("Compte de la maison" if maison else "Compte des enceintes", dessin.REGLER, None)
-
-        def aide(texte, **pack):
-            l = self._texte(p, texte, self.t.pale, taille=12)
-            l.configure(justify="left", wraplength=690)
-            l.pack(fill="x", **pack)
-
+    def _choix_compte(self, p, google):
+        """Le compte connecté, et de quoi le retirer ou en connecter un autre."""
         ligne = self._ligne(p, pady=(0, 4))
         self._texte(ligne, "Compte utilisé", self.t.pale).pack(side="left")
         self._texte(ligne, self._compte_google(google), gras=True).pack(side="left", padx=10)
 
         def retirer():
             google.retirer()
-            self.dire("Tes enceintes utilisent de nouveau le compte de la maison.")
-            self._aller(self._onglet)
+            self.dire("Tes enceintes utilisent de nouveau le compte de la maison." if google is self.son
+                      else "OverDomo a oublié ce compte YouTube. Ta playlist y reste.")
+            self._ouvrir(self._vue if google is self.importation.compte else None)
 
-        if not maison and google.enregistre():
+        if google is not self.assistant and google.enregistre():
             self._bouton(ligne, "Retirer ce compte", retirer, width=170).pack(side="right")
+        if google is self.importation.compte and google.connecte():
+            return
         ligne = self._ligne(p, pady=4)
         champ = self._entree(ligne, "Ton login : adresse e-mail du compte Google")
         connecter = self._bouton(ligne, "Se connecter", principal=True, width=130)
@@ -1508,6 +1508,95 @@ class Fenetre(ctk.CTk):
 
         connecter.configure(command=lancer)
         champ.bind("<Return>", lancer)
+
+    def _page_import(self):
+        """Envoi de la playlist dans un compte YouTube Music ; la page se redessine quand l'envoi commence ou finit."""
+        envoi, compte = self.importation, self.importation.compte
+        p, _ = self._formulaire("Ma playlist dans YouTube Music", dessin.ENVOI, None)
+        self._choix_compte(p, compte)
+        suivi, connecte, en_cours = envoi.suivi, compte.connecte(), envoi.en_cours
+
+        def aide(texte):
+            l = self._texte(p, texte, self.t.pale, taille=12)
+            l.configure(justify="left", wraplength=690)
+            l.pack(fill="x", pady=(4, 10))
+
+        def etape(texte, bouton, adresse):
+            ligne = self._ligne(p, pady=3)
+            self._texte(ligne, texte, taille=12).pack(side="left")
+            self._bouton(ligne, bouton, lambda: webbrowser.open(adresse), width=170).pack(side="right")
+
+        if not connecte:
+            aide("Choisis le compte où tu écoutes YouTube Music. Le mot de passe se tape sur la page de Google : OverDomo ne le "
+                 "voit jamais.")
+            self._texte(p, "À faire avant, une seule fois", gras=True).pack(fill="x")
+        if not connecte or not suivi["ajoutes"]:
+            etape("Avec le compte de ton projet Google, clique sur « Activer ».", "Activer YouTube",
+                  "https://console.cloud.google.com/apis/library/youtube.googleapis.com")
+        if not connecte:
+            etape("Ajoute ton compte YouTube : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
+                  "https://console.cloud.google.com/auth/audience")
+        else:
+            etat = self._texte(p, gras=True, taille=14)
+            etat.pack(fill="x", pady=(12, 0))
+            if suivi["introuvables"]:
+                aide(f"Pas sur YouTube Music ({len(suivi['introuvables'])}) : " + court(", ".join(suivi["introuvables"]), 200))
+            ligne = self._ligne(p, pady=(8, 4))
+
+            def action(texte, commande, principal=False):
+                b = self._bouton(ligne, texte, commande, principal, width=200)
+                b.pack(side="left", padx=(0, 8))
+                return b
+
+            if en_cours:
+                arreter = action("Arrêter l'envoi", lambda: (envoi.arreter(), arreter.configure(state="disabled")))
+            else:
+                if suivi["reste"]:
+                    action("Continuer l'envoi", self._importer_playlist, True)
+                if self.playlist:
+                    action(f"Envoyer {len(self.playlist)} titres", lambda: self._importer_playlist(self.playlist),
+                           not suivi["reste"])
+            if suivi["playlist"]:
+                action("Voir dans YouTube Music",
+                       lambda: webbrowser.open(f"https://music.youtube.com/playlist?list={suivi['playlist']}"))
+            aide("Une nouvelle playlist privée est créée à chaque envoi. Compte quelques secondes par titre : OverDomo doit rester "
+                 "ouvert, mais tu peux continuer à t'en servir. YouTube accepte environ 199 titres par jour ; s'il en reste, "
+                 "l'envoi se continue le lendemain. Cette limite n'a rien à voir avec les 500 demandes de tes enceintes.")
+
+        def suivre():
+            if not p.winfo_exists():
+                return
+            if (compte.connecte(), envoi.en_cours) != (connecte, en_cours):
+                return self._ouvrir(self._vue)
+            if connecte:
+                s = envoi.suivi
+                fait = f"{s['total'] - len(s['reste'])} titres sur {s['total']}"
+                self._ecrire(etat, f"Envoi en cours : {fait}" if en_cours else f"Envoi interrompu : {fait}" if s["reste"]
+                             else f"Dernier envoi : {len(s['ajoutes'])} titres dans « {s['nom']} »" if s["total"]
+                             else "Ta playlist est prête à partir.")
+            self.after(400, suivre)
+
+        suivre()
+
+    def _importer_playlist(self, titres=None):
+        def fini(complet):
+            s = self.importation.suivi
+            self.dire(f"Ta playlist est dans YouTube Music : {len(s['ajoutes'])} titres." if complet
+                      else "Envoi arrêté. Tu pourras le continuer quand tu veux.")
+
+        self.dire("J'envoie ta playlist dans YouTube Music…")
+        self.tache(lambda: self.importation.envoyer(titres), fini=fini)
+
+    def _page_compte(self, google):
+        maison = google is self.assistant
+        p, _ = self._formulaire("Compte de la maison" if maison else "Compte des enceintes", dessin.REGLER, None)
+
+        def aide(texte, **pack):
+            l = self._texte(p, texte, self.t.pale, taille=12)
+            l.configure(justify="left", wraplength=690)
+            l.pack(fill="x", **pack)
+
+        self._choix_compte(p, google)
         aide("Ton mot de passe se tape ensuite sur la page de Google, qui s'ouvre dans ton navigateur. OverDomo ne le voit "
              "jamais, et ton compte actuel reste connecté tant que le nouveau n'est pas accepté." + (
                  "" if maison else " Ce compte lance seulement la musique et les radios sur tes enceintes ; les lumières et les "
@@ -1800,6 +1889,8 @@ class Fenetre(ctk.CTk):
             if google is self.son:
                 self.dire(f"Tes enceintes utilisent maintenant {compte or 'ce compte'}.")
                 return self._aller(self._onglet)
+            if google is self.importation.compte:
+                return self.dire(f"YouTube est connecté avec {compte or 'ce compte'}. Tu peux envoyer ta playlist.")
             self.dire(f"Google est connecté avec {compte}." if compte else "Google est connecté.")
             self._lus.clear()
             self._aller(self._onglet)

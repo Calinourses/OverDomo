@@ -11,6 +11,7 @@ SORTIES = {"type": "sorties", "nom": "Où veux-tu écouter ?"}
 LIEUX = {"type": "lieux", "nom": "Où veux-tu continuer ta playlist ?"}
 PLAYLIST = {"type": "playlist", "nom": "Ma playlist", "raison": "Tes chanteurs favoris"}
 AUTRE = {"type": "autre", "nom": "Composer une autre playlist"}
+ENVOI = {"type": "envoi", "nom": "Envoyer dans YouTube Music"}
 INVITES = {"Radio": "Nom ou style de radio…", "Podcast": "Nom ou style de podcast…", "Musique": "Artiste ou titre…"}
 FAVORIS = {"Radio": ("Mes radios", "d'une radio"), "Podcast": ("Mes podcasts", "d'un podcast"),
            "Musique": ("Mes artistes et titres", "d'un artiste ou d'un titre")}  # titre, et quoi étoiler
@@ -129,7 +130,8 @@ class Recherche(ctk.CTkFrame):
                 for lieu in self._emission[1] or ()]}]
         if self._emission and self._emission[0] is PLAYLIST:
             autre = {"icone": dessin.ACTUALISER, "nom": AUTRE["nom"], "detail": "D'autres titres de tes chanteurs", "valeur": AUTRE}
-            return [{"titre": PLAYLIST["nom"], "retour": True, "cases": [autre, *map(self._case, self._emission[1])]}]
+            envoi = {"icone": dessin.ENVOI, "nom": ENVOI["nom"], "detail": "La retrouver sur tous tes appareils", "valeur": ENVOI}
+            return [{"titre": PLAYLIST["nom"], "retour": True, "cases": [envoi, autre, *map(self._case, self._emission[1])]}]
         if self._emission:
             choix, episodes = self._emission
             return [{"titre": choix["nom"], "retour": True, "colonnes": 1, "aide": "Chargement des épisodes…", "cases": [
@@ -173,6 +175,8 @@ class Recherche(ctk.CTkFrame):
             self._emission = None
             self.montrer()
             self._envoyer(valeur["id"])
+        elif valeur is ENVOI:
+            self.fenetre._ouvrir(("import",))
         elif valeur is AUTRE or valeur is PLAYLIST and action == "ouvrir":
             self._composer(self._montrer_playlist, valeur is AUTRE)
         elif valeur is PLAYLIST:

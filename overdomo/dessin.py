@@ -18,7 +18,7 @@ REGLER, CHEVRON, CRAYON = "\ue9e9", "\ue76c", "\ue70f"
 ARTISTE, NOTE, LISTE, ACTUALISER = "\ue77b", "\ue8d6", "\ue8fd", "\ue72c"
 LECTURE, RADIO, MICRO, ETOILE, ETOILE_PLEINE, RETOUR = "\ue768", "\uec05", "\ue720", "\ue734", "\ue735", "\ue76b"
 SYSTEME = "\ue7e8"
-CASQUE, HAUT_PARLEUR, PC, COCHE = "\ue7f6", "\ue7f5", "\ue977", "\ue73e"
+CASQUE, HAUT_PARLEUR, PC, COCHE, ENVOI = "\ue7f6", "\ue7f5", "\ue977", "\ue73e", "\ue753"
 PRISE, CLIM = "prise", "clim"  # absentes de la police : dessinées
 F = 3  # dessiné plus grand puis réduit, pour des bords lisses
 

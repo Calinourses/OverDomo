@@ -65,6 +65,16 @@ Google ne lance qu'un titre à la fois : OverDomo demande chaque titre à la fin
 
 **Toutes** n'a pas de musique, car Google ne la lance que sur une enceinte à la fois.
 
+### L'envoyer dans YouTube Music
+
+La flèche **›** de **Ma playlist**, puis **Envoyer dans YouTube Music**, la recopie dans ton compte YouTube, dans une nouvelle playlist privée. Avant le premier envoi :
+
+1. Avec le compte de ton projet Google, active **YouTube Data API v3** : le bouton **Activer YouTube** ouvre la bonne page.
+2. Si l'application est restée en mode test, ajoute ton compte YouTube dans **Audience**, **Utilisateurs tests**.
+3. Clique sur **Se connecter** et choisis le compte où tu écoutes YouTube Music. Il lui faut une chaîne YouTube.
+
+OverDomo cherche chaque titre sur YouTube Music, puis l'ajoute : compte quelques secondes par titre, en laissant le programme ouvert. YouTube accepte environ 199 titres par jour, séparément des 500 demandes de Google Assistant. Un envoi interrompu se continue plus tard, même après un redémarrage. Les titres introuvables sont indiqués.
+
 ### Écouter sur le PC
 
 Choisis **Mon PC** à côté de tes enceintes. OverDomo retient ce choix.
@@ -151,7 +161,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 Ce que tu écris dans la recherche, les styles de tes favoris et tes artistes favoris sont envoyés à des annuaires publics, sans compte ni nom : Radio Browser pour les radios, Apple pour les podcasts, Deezer pour la musique.
 
-Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La connexion à YouTube Music y est aussi, dans le dossier `youtube`. La désinstallation ne les supprime pas. Ne partage ni `token.json`, ni `token_enceintes.json`, ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
+Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La connexion à YouTube Music y est aussi, dans le dossier `youtube`. La désinstallation ne les supprime pas. L'avancement d'un envoi vers YouTube Music est dans `import.json`. Ne partage ni `token.json`, ni `token_enceintes.json`, ni `token_youtube.json`, ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
 
 ## Tests
 
