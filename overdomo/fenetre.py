@@ -14,10 +14,8 @@ import customtkinter as ctk
 from . import VERSION, OverDomoError, annuaires, config, ecoute, systeme
 from . import appareils as ap
 from . import dessin
-from .bibliotheque import Bibliotheque
 from .ordinateur import PC
-from .page_bibliotheque import PageAjout, PageListes, PageNouvelle, PageTitres
-from .page_playlist import PagePlaylist
+from .page_playlist import PageListes, PagePlaylist, pluriel
 from .playlist import ECHEC, MARGE, SUIVANT, Playlist
 from .recherche import Recherche
 from .themes import DEFAUT, THEMES
@@ -28,7 +26,7 @@ ETATS = {"PLAYING": "Lecture", "PAUSED": "En pause", "BUFFERING": "Chargement"}
 POLICE = dessin.POLICE
 PAGES = {  # onglet : icône, sous-titre
     "Son": (dessin.SON, "Radios, podcasts et musique, sur tes enceintes ou ton PC"),
-    "Playlist": (dessin.LISTE, "Tes chanteurs favoris sur tes enceintes, et toutes tes playlists YouTube Music"),
+    "Playlist": (dessin.LISTE, "Choisis des chanteurs, écoute partout, retrouve tout sur YouTube Music"),
     "Lumière": (dessin.LAMPE, "Lampes de la maison, pièce par pièce"),
     "Autres": (dessin.PRISE, "Climatiseurs, télévisions et prises"),
     "Réglages": (dessin.REGLER, "Apparence, compte et appareils"),
@@ -89,12 +87,12 @@ class Curseur(ctk.CTkSlider):
 
 
 class Fenetre(ctk.CTk):
-    def __init__(self, assistant, enceintes, pc, maj, son, importation):
+    def __init__(self, assistant, enceintes, pc, maj, son, collection):
         super().__init__()
         self.assistant, self.enceintes, self.pc, self.maj = assistant, enceintes, pc, maj
         self.son = son  # second compte Google, facultatif : celui qui lance la musique et les radios sur les enceintes
-        self.importation = importation  # envoi de la playlist dans YouTube Music
-        self.bibliotheque = Bibliotheque(importation)  # toutes les playlists de ce compte
+        self.collection = collection  # les playlists, et leur copie sur YouTube Music
+        self.lecture_listes, self._listes_lues = False, 0
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
@@ -111,14 +109,12 @@ class Fenetre(ctk.CTk):
         self._enceinte = config.charger()["enceinte"]  # enceinte choisie dans l'onglet Son, ou PC
         self._nouveaux = None  # (phrase, comptes) si des appareils sont apparus
         self._minuteurs = {}  # enceinte : heure de l'arrêt automatique
-        gardee = config.charger_playlist()
-        self.playlist, self._chanteurs, self.compose = gardee["titres"], gardee["chanteurs"], False  # compose : en préparation
-        self._playlists = {}  # enceinte : lecture en cours de « Ma playlist »
+        self._playlists = {}  # enceinte : playlist qui y joue
         self.title("OverDomo")
         self.iconbitmap(str(ICONE))
         self.geometry("1100x800")
         self.minsize(980, 660)
-        for page in (pc.youtube, importation.page):
+        for page in (pc.youtube, collection.page):
             page.attacher(self, lambda faire: self._resultats.put((None, lambda _: faire(), None, None)))
         self._construire()
         self.after(1000, self._verifier_appareils)
@@ -180,8 +176,7 @@ class Fenetre(ctk.CTk):
 
     def destroy(self):
         self._ferme.set()
-        self.importation.arreter()
-        self.importation.page.fermer()
+        self.collection.fermer()
         self.pc.youtube.fermer()
         super().destroy()
 
@@ -333,7 +328,7 @@ class Fenetre(ctk.CTk):
         elif self._onglet == "Son":
             self._montrer_enceintes()
         elif self._onglet == "Playlist":
-            PagePlaylist(self.page, self).pack(fill="both", expand=True)
+            PageListes(self.page, self).pack(fill="both", expand=True)
         elif self._onglet == "Réglages":
             self._page_programme()
         elif self._onglet == "Système":
@@ -368,6 +363,7 @@ class Fenetre(ctk.CTk):
             self.c_panneau = ctk.CTkFrame(page, fg_color="transparent")
             self.c_panneau.pack(fill="both", expand=True, pady=(12, 0))
             self.l_absentes = self._texte(page, couleur=self.t.pale, taille=12)
+        self._montrer_recherches()  # les playlists ont pu changer
         self._page_enceintes.pack(fill="both", expand=True)
 
     def _panneau(self, parent):
@@ -534,7 +530,7 @@ class Fenetre(ctk.CTk):
 
         l["recherche"] = self._chercher(
             cadre, lambda media: self._piloter(ident, "ecouter", media),
-            lambda titres, rang=0: self._enchainer(ident, titres, rang),
+            lambda fiche: self.jouer_playlist(ident, fiche) if fiche else self._playlists.pop(ident, None),
             **{"musique": self._musique_du_pc} if ident == PC else {"enceinte": lambda: l["nom_exact"]})
         self._ajouter_tuile(l, ident, dessin.PC if ident == PC else dessin.SON, "")
 
@@ -555,7 +551,8 @@ class Fenetre(ctk.CTk):
         """Lance un artiste, un titre ou ce qui est écrit ; à appeler hors du fil graphique."""
         nom = texte if choix["type"] == "libre" else choix["nom"]
         titre, artiste = ("", nom) if choix["type"] == "artiste" else (nom, choix.get("artiste", ""))
-        trouve = self.pc.jouer_musique(titre, artiste, melange=choix["type"] != "titre")
+        video = self.collection.video(choix) if choix["type"] == "titre" else None
+        trouve = self.pc.jouer_musique(titre, artiste, melange=choix["type"] != "titre", video=video or None)
         return f"Lecture : {trouve}" if trouve else ""
 
     def _connecter_youtube(self, bouton):
@@ -594,49 +591,48 @@ class Fenetre(ctk.CTk):
 
     # --- Playlist : Google lance un titre à la fois, OverDomo demande le suivant ---
 
-    def preparer_playlist(self, fini, autre=False):
-        """Donne à fini les titres de « Ma playlist ». Elle suit les chanteurs favoris ; autre=True change tous ses titres."""
-        favoris, avant = self.favoris_de("Musique"), self.playlist
-        chanteurs = annuaires.chanteurs(favoris)
-        if avant and not autre and (not chanteurs or set(chanteurs) == set(self._chanteurs)):
-            return fini(avant)
-        if self.compose:
+    def lire_playlists(self):
+        """Relit la liste des playlists du compte YouTube Music, au plus une fois par minute."""
+        if self.lecture_listes or not self.collection.compte.connecte() or time.time() - self._listes_lues < 60:
             return
-        self.compose, envoi = True, self.importation
+        self.lecture_listes, self._listes_lues = True, time.time()
 
-        def composer():
+        def lire():
             try:
-                perdue = envoi.a_retrouver and not avant and not autre
-                titres = envoi.retrouver(favoris) if perdue else annuaires.composer(favoris, () if autre else avant)
-                if not titres:
-                    raise OverDomoError("Aucun titre trouvé pour ces favoris.")
-                config.enregistrer_playlist(chanteurs, titres)
-                if perdue:
-                    envoi.garder()
-                return titres
+                self.collection.lire_listes()
             finally:
-                self.compose = False
+                self.lecture_listes = False
 
-        def composee(titres):
-            self.playlist, self._chanteurs = titres, chanteurs
-            self.dire("Ta playlist a suivi tes favoris." if avant and not autre else "")
-            fini(titres)
+        self.tache(lire)
 
-        self.dire("Je prépare ta playlist…")
-        self.tache(composer, fini=composee)
+    def jouer_playlist(self, ident, fiche, rang=0):
+        """Joue une playlist sur cette enceinte ou sur le PC, sans arrêter celles qui jouent ailleurs."""
+        def jouer(_=None):
+            if fiche["titres"]:
+                self._enchainer(ident, fiche["titres"], rang, fiche)
+            else:
+                self.dire("Cette playlist est vide.", erreur=True)
 
-    def _enchainer(self, ident, titres, rang=0):
+        if fiche["lue"]:
+            return jouer()
+        self.dire("Je lis ses titres…")
+        self.tache(lambda: self.collection.relire(fiche), fini=jouer)
+
+    def _enchainer(self, ident, titres, rang=0, fiche=None):
         """Joue ces titres à la suite sur l'enceinte ; sans titre, arrête seulement de suivre la playlist en cours."""
         self._playlists.pop(ident, None)
         if titres:
-            self._playlists[ident] = Playlist(titres, rang, 1 if ident == PC else MARGE)  # sur le PC, tout le titre s'entend
+            self._playlists[ident] = Playlist(titres, rang, 1 if ident == PC else MARGE, fiche)  # sur le PC, tout le titre s'entend
             self._demander_titre(ident)
+
+    def _nom_playlist(self, playlist):
+        return court(self.collection.nom(playlist.fiche), 40) if playlist.fiche else "Playlist"
 
     def _envoyer_playlist(self, ident, vers):
         """Continue la playlist sur une autre enceinte, au début du titre en cours."""
         playlist = self._playlists.pop(ident, None)
         if not playlist:
-            return self.dire("Ta playlist est déjà arrêtée. Relance-la depuis l'enceinte de ton choix.", erreur=True)
+            return self.dire("La playlist est déjà arrêtée. Relance-la depuis l'enceinte de ton choix.", erreur=True)
 
         def arreter():
             try:
@@ -646,7 +642,7 @@ class Fenetre(ctk.CTk):
 
         def continuer(_):
             self._choisir_enceinte(vers)
-            self._enchainer(vers, playlist.titres, playlist.rang)
+            self._enchainer(vers, playlist.titres, playlist.rang, playlist.fiche)
 
         self.tache(arreter, fini=continuer)
 
@@ -654,7 +650,7 @@ class Fenetre(ctk.CTk):
         playlist = self._playlists[ident]
         if playlist.rang + pas >= len(playlist.titres):
             del self._playlists[ident]
-            return self.dire("Ta playlist est terminée.")
+            return self.dire(f"{self._nom_playlist(playlist)} : c'était le dernier titre.")
         playlist.rang = max(0, playlist.rang + pas)
         self._demander_titre(ident, bouton)
 
@@ -666,7 +662,7 @@ class Fenetre(ctk.CTk):
             del self._playlists[ident]
             return self.dire("Enceinte introuvable sur le réseau.", erreur=True)
         playlist.demande(enceinte)
-        annonce = f"Ma playlist, {rang + 1} / {len(playlist.titres)} : {titre['nom']} de {titre['artiste']}"
+        annonce = f"{self._nom_playlist(playlist)}, {rang + 1} / {len(playlist.titres)} : {titre['nom']} de {titre['artiste']}"
         self.dire(annonce)
         phrase = ecoute.demande_musique(titre["nom"], self.service, enceinte["nom"], titre["artiste"])
 
@@ -687,8 +683,7 @@ class Fenetre(ctk.CTk):
             except Introuvable:
                 return None
             except OverDomoError:  # rien ne jouera : le message dit pourquoi
-                if self._playlists.get(ident) is playlist:
-                    del self._playlists[ident]
+                self._resultats.put((None, lambda _: self._playlists.get(ident) is playlist and self._playlists.pop(ident), None, None))
                 raise
 
         self.tache(demander, bouton, repondu)
@@ -700,7 +695,24 @@ class Fenetre(ctk.CTk):
         self.dire("Playlist arrêtée : ses titres ne se lancent pas." if suite == ECHEC
                   else "Playlist arrêtée : autre chose a été lancé.", erreur=suite == ECHEC)
 
+    def _envoyer_playlists(self):
+        """Continue les envois demandés vers YouTube Music, même après un redémarrage ou la limite du jour."""
+        fiche = self.collection.a_envoyer()
+        if not fiche:
+            return
+
+        def fini(complet):
+            if complet:
+                n = len(self.collection.bilan(fiche)[2])
+                self.dire(f"« {self.collection.nom(fiche)} » est à jour sur YouTube Music."
+                          + f" {pluriel(n, 'titre')} introuvable{'s' * (n > 1)} là-bas." * bool(n))
+
+        self.tache(lambda: self.collection.envoyer(fiche), fini=fini)
+
     def _suivre_playlists(self):
+        for p in self._playlists.values():
+            if p.fiche and p.fiche["titres"] and p.titres is not p.fiche["titres"]:
+                p.remplacer(p.fiche["titres"])
         for e in self._lieux() if self._playlists else ():
             if e["id"] in self._playlists and (suite := self._playlists[e["id"]].suivre(e)):
                 self._suite_playlist(e["id"], suite)
@@ -728,6 +740,7 @@ class Fenetre(ctk.CTk):
             self.avis.configure(height=1)
         self._surveiller_minuteurs()
         self._suivre_playlists()
+        self._envoyer_playlists()
         if self._page_enceintes and self._onglet == "Son":
             self._actualiser_enceintes()
 
@@ -774,7 +787,7 @@ class Fenetre(ctk.CTk):
                                  ("avancer", deplacable), ("barre", deplacable), ("temps", deplacable), ("playlist", playlist)):
                 self._montrer(l[cle], visible, side="left", padx=(0, 8))
             if playlist:
-                self._ecrire(l["playlist"], f"Ma playlist : {playlist.rang + 1} / {len(playlist.titres)}")
+                self._ecrire(l["playlist"], f"{court(self._nom_playlist(playlist), 20)} : {playlist.rang + 1} / {len(playlist.titres)}")
             if deplacable:
                 l["barre"].actualiser(min(100, 100 * (e["position"] or 0) / e["duree"]))
                 self._ecrire(l["temps"], f"{duree(e['position'])} / {duree(e['duree'])}")
@@ -1521,15 +1534,13 @@ class Fenetre(ctk.CTk):
 
         def retirer():
             google.retirer()
-            if google is self.importation.compte:
-                self.bibliotheque.oublier()
             self.dire("Tes enceintes utilisent de nouveau le compte de la maison." if google is self.son
-                      else "OverDomo a oublié ce compte YouTube. Ta playlist y reste.")
-            self._ouvrir(self._vue if google is self.importation.compte else None)
+                      else "OverDomo a oublié ce compte YouTube. Tes playlists y restent.")
+            self._ouvrir(self._vue if google is self.collection.compte else None)
 
         if google is not self.assistant and google.enregistre():
             self._bouton(ligne, "Retirer ce compte", retirer, width=170).pack(side="right")
-        if google is self.importation.compte and google.connecte():
+        if google is self.collection.compte and google.connecte():
             return
         ligne = self._ligne(p, pady=4)
         champ = self._entree(ligne, "Ton login : adresse e-mail du compte Google")
@@ -1549,24 +1560,13 @@ class Fenetre(ctk.CTk):
         connecter.configure(command=lancer)
         champ.bind("<Return>", lancer)
 
-    # Toutes les playlists du compte YouTube Music.
+    def _page_playlist(self, ident):
+        PagePlaylist(self.page, self, ident).pack(fill="both", expand=True)
 
-    def _page_bibliotheque(self, cochees=(), relire=False):
-        PageListes(self.page, self, cochees, relire).pack(fill="both", expand=True)
-
-    def _page_nouvelle(self):
-        PageNouvelle(self.page, self).pack(fill="both", expand=True)
-
-    def _page_titres(self, ident):
-        PageTitres(self.page, self, ident).pack(fill="both", expand=True)
-
-    def _page_ajout(self, idents):
-        PageAjout(self.page, self, idents).pack(fill="both", expand=True)
-
-    def _page_youtube(self):
-        """Compte où « Ma playlist » est copiée."""
-        compte = self.importation.compte
-        p, _ = self._formulaire("Compte YouTube Music", dessin.ENVOI, None)
+    def _page_youtube(self, retour=None):
+        """Compte où les playlists sont copiées ; retour : la page d'où l'on vient."""
+        compte = self.collection.compte
+        p, _ = self._formulaire("Compte YouTube Music", dessin.ENVOI, retour)
         self._choix_compte(p, compte)
 
         def etape(texte, bouton, adresse):
@@ -1574,8 +1574,8 @@ class Fenetre(ctk.CTk):
             self._texte(ligne, texte, taille=12).pack(side="left")
             self._bouton(ligne, bouton, lambda: webbrowser.open(adresse), width=170).pack(side="right")
 
-        l = self._texte(p, "OverDomo y crée une playlist privée et la tient à jour, sans toucher aux autres. YouTube accepte environ "
-                        "199 changements par jour. Cette limite n'a rien à voir avec les 500 demandes de tes enceintes."
+        l = self._texte(p, "OverDomo montre tes playlists, et n'y change quelque chose que quand tu cliques sur « Envoyer ». YouTube accepte "
+                        "environ 199 changements par jour. Cette limite n'a rien à voir avec les 500 demandes de tes enceintes."
                         if compte.connecte() else "Choisis le compte où tu écoutes YouTube Music. Le mot de passe se tape sur la "
                         "page de Google : OverDomo ne le voit jamais.", self.t.pale, taille=12)
         l.configure(justify="left", wraplength=690)
@@ -1888,10 +1888,12 @@ class Fenetre(ctk.CTk):
             if google is self.son:
                 self.dire(f"Tes enceintes utilisent maintenant {compte or 'ce compte'}.")
                 return self._aller(self._onglet)
-            if google is self.importation.compte:
-                self.bibliotheque.oublier()
+            if google is self.collection.compte:
+                self._listes_lues = 0
                 self.dire(f"YouTube Music est connecté avec {compte or 'ce compte'}.")
-                return self._ouvrir(None) if self._vue == ("youtube",) else None
+                if isinstance(self._vue, tuple) and self._vue[0] == "youtube":
+                    self._ouvrir(self._vue[1] if len(self._vue) > 1 else None)
+                return None
             self.dire(f"Google est connecté avec {compte}." if compte else "Google est connecté.")
             self._lus.clear()
             self._aller(self._onglet)

@@ -101,11 +101,11 @@ class Ordinateur:
         except OSError as e:
             raise OverDomoError(f"Windows n'a pas exécuté la commande : {e}") from e
 
-    def jouer_musique(self, titre: str, artiste: str, melange: bool) -> str:
+    def jouer_musique(self, titre: str, artiste: str, melange: bool, video: str | None = None) -> str:
         """Lance une musique sur YouTube Music, et donne le nom de la piste trouvée."""
         self._media = None
         self._fermer()
-        return self.youtube.jouer(titre, artiste, melange, self._regler_youtube)
+        return self.youtube.jouer(titre, artiste, melange, self._regler_youtube, video)
 
     def _regler_youtube(self):
         self.youtube.commander("volume", self._volume)

@@ -6,6 +6,7 @@ Annuaires publics, sans compte : Radio Browser, Apple Podcasts et Deezer.
 """
 
 import random
+import time
 import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -195,7 +196,12 @@ def _podcasts(donnees: dict) -> list[dict]:
 
 
 def _deezer(adresse: str, **parametres) -> list[dict]:
-    return _lire(f"https://api.deezer.com/{adresse}", **parametres).get("data", [])
+    for _ in range(4):
+        reponse = _lire(f"https://api.deezer.com/{adresse}", **parametres)
+        if reponse.get("error", {}).get("code") != 4:  # 4 : plus de 50 demandes en 5 secondes
+            return reponse.get("data", [])
+        time.sleep(2)
+    raise OverDomoError("L'annuaire reçoit trop de demandes. Réessaie dans quelques secondes.")
 
 
 def _artistes(donnees: list[dict]) -> list[dict]:
@@ -306,55 +312,78 @@ def _proposer_musique(favoris: list[dict]) -> list[dict]:
     return [{**a, "raison": f"Proche de {aimes[i]}"} for a, i in _repartir(files, dict.fromkeys(aimes, 1), exclus, cle)]
 
 
-# --- Playlist ---
+# --- Playlists ---
 
-@lru_cache(64)
+@lru_cache(128)
 def _titres_de(ident: int) -> list[dict]:
     """Titres au nom de cet artiste, les plus écoutés d'abord ; l'annuaire en donne 100 au plus."""
     return [t for t in _titres(_deezer(f"artist/{ident}/top", limit=100)) if t["artiste_id"] == ident]
 
 
-def chanteurs(favoris: list[dict]) -> list[int]:
-    """Identifiants des chanteurs favoris ; à défaut, de ceux des titres favoris."""
-    return list(dict.fromkeys(f["id"] for f in favoris if f["type"] == "artiste")) or list(
-        dict.fromkeys(f["artiste_id"] for f in favoris if f["type"] == "titre"))
+@lru_cache(128)
+def _identifiant(artiste: str) -> int:
+    """Celui de l'artiste qui porte exactement ce nom ; 0 s'il est inconnu."""
+    return next((a["id"] for a in _artistes(_deezer("search/artist", q=artiste, limit=5))
+                 if simplifier(a["nom"]) == simplifier(artiste)), 0)
 
 
-def _titres_des(idents: list[int]) -> dict[int, list[dict]]:
+def titre_lu(nom: str, artiste: str, video: str) -> dict:
+    """Un titre tel que YouTube le donne."""
+    return {**_choix("titre", nom), "artiste": artiste, "artiste_id": 0, "video": video}
+
+
+def chanson(titre: dict) -> tuple[str, str]:
+    """Identité d'une chanson, la même pour toutes ses versions."""
+    return simplifier(sans_details(titre["nom"])), simplifier(titre["artiste"])
+
+
+def composer(chanteurs: list[dict], titres=(), ecartes=(), autres=False) -> list[dict]:
+    """Jusqu'à TITRES titres de ces chanteurs, à parts égales.
+
+    Ceux qui y sont déjà restent tant qu'il y a la place, et toujours s'ils ont été choisis un par un ou viennent d'un autre
+    chanteur. autres=True préfère au contraire ceux qui n'y sont pas. ecartes : chansons à ne plus proposer.
+    """
+    idents = [c["id"] for c in chanteurs]
+    fixes = [t for t in titres if t.get("choisi") or t["artiste_id"] not in idents]
+    if not idents or len(fixes) >= TITRES:
+        return list(titres)
     with ThreadPoolExecutor(8) as fils:
-        return dict(zip(idents, fils.map(_titres_de, idents)))
-
-
-def composer(favoris: list[dict], garder=()) -> list[dict]:
-    """Playlist des seuls chanteurs favoris, à parts égales, avec d'abord les titres à garder de la précédente."""
-    titres = [f for f in favoris if f["type"] == "titre"]
-    idents = chanteurs(favoris)
-    if not idents:
-        return []
-    files = _titres_des(idents)
+        files = dict(zip(idents, fils.map(_titres_de, idents)))
     for ident, file in files.items():
+        presents = [t for t in titres if t["artiste_id"] == ident and not t.get("choisi")]
+        la = set(map(chanson, presents))
         # Les plus écoutés ont le plus de chances d'être choisis, sans que la playlist soit toujours la même.
-        hasard = [t for _, t in sorted(enumerate(file), key=lambda x: (x[0] + 10) * random.random())]
-        files[ident] = [t for t in (*titres, *garder) if t["artiste_id"] == ident] + hasard
-    retenus = [t for t, _ in _repartir(files, dict.fromkeys(idents, 1), set(),
-                                       lambda t: (simplifier(sans_details(t["nom"])), simplifier(t["artiste"])), TITRES)]
-    random.shuffle(retenus)
-    return _alterner(retenus)
+        hasard = [t for _, t in sorted(enumerate(file), key=lambda x: (x[0] + 10) * random.random()) if chanson(t) not in la]
+        files[ident] = hasard + presents if autres else presents + hasard
+    retenus = [t for t, _ in _repartir(files, dict.fromkeys(idents, 1), {*map(chanson, fixes), *map(tuple, ecartes)}, chanson,
+                                       TITRES - len(fixes))]
+    gardes = {id(t) for t in (*fixes, *retenus)}
+    anciens = [t for t in titres if id(t) in gardes]
+    connus = set(map(id, anciens))
+    nouveaux = [t for t in retenus if id(t) not in connus]
+    random.shuffle(nouveaux)
+    # Les nouveaux se glissent entre les anciens, qui gardent leur ordre.
+    places = [((n + 0.5) / len(liste), t) for liste in (anciens, _alterner(nouveaux)) for n, t in enumerate(liste)]
+    return [t for _, t in sorted(places, key=lambda x: x[0])]
 
 
-def retrouver(favoris: list[dict], lus: list[tuple[str, str]]) -> list[dict | None]:
-    """Titres lus sur YouTube, (nom, chaîne), tels que l'annuaire les donne ; None s'ils ne sont pas d'un chanteur favori."""
-    connus, artistes = {}, {simplifier(f["nom"]): f["id"] for f in favoris if f["type"] == "artiste"}
-    for t in (t for file in _titres_des(chanteurs(favoris)).values() for t in file):
-        connus.setdefault(simplifier(sans_details(t["nom"])), []).append(t)
-        artistes.setdefault(simplifier(t["artiste"]), t["artiste_id"])
-    titres = []
-    for nom, chaine in lus:
-        artiste = chaine.removesuffix(" - Topic")
-        ident = artistes.get(simplifier(artiste))
-        titres.append(next((t for t in connus.get(simplifier(sans_details(nom)), ()) if simplifier(t["artiste"]) in simplifier(chaine)),
-                           {**_choix("titre", nom), "artiste": artiste, "artiste_id": ident} if ident else None))
-    return titres
+def proches(chanteurs: list[dict], titres=()) -> list[dict]:
+    """Artistes qui ressemblent à une playlist : d'abord ceux qui sont proches de plusieurs de ses chanteurs."""
+    artistes = {}  # nom simplifié : (identifiant, nom), les chanteurs d'abord, puis les plus fréquents
+    for ident, nom in [(c["id"], c["nom"]) for c in chanteurs] + [
+            a for a, _ in Counter((t["artiste_id"], t["artiste"]) for t in titres if t["artiste"]).most_common()]:
+        artistes.setdefault(simplifier(nom), (ident, nom))
+    presents, trouves, noms = set(artistes), {}, list(artistes.values())[:20]
+    with ThreadPoolExecutor(8) as fils:
+        listes = list(fils.map(lambda a: _artistes_proches(ident) if (ident := a[0] or _identifiant(a[1])) else [], noms))
+    for (_, nom), liste in zip(noms, listes):
+        for rang, a in enumerate(liste):
+            if simplifier(a["nom"]) not in presents:
+                _, par, rangs = trouves.setdefault(a["id"], (a, [], []))
+                par.append(nom)
+                rangs.append(rang)
+    classes = sorted(trouves.values(), key=lambda x: (-len(x[1]), sum(x[2]) / len(x[2])))
+    return [{**a, "raison": "Proche de " + ", ".join(par[:2])} for a, par, _ in classes[:PROPOSITIONS]]
 
 
 def _alterner(titres: list[dict]) -> list[dict]:

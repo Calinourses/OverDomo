@@ -9,17 +9,16 @@ ICONES = {"radio": dessin.RADIO, "google": dessin.RADIO, "podcast": dessin.MICRO
           "titre": dessin.NOTE, "libre": dessin.LECTURE, "playlist": dessin.LISTE}
 SORTIES = {"type": "sorties", "nom": "Où veux-tu écouter ?"}
 LIEUX = {"type": "lieux", "nom": "Où veux-tu continuer ta playlist ?"}
-PLAYLIST = {"type": "playlist", "nom": "Ma playlist", "raison": "Tes chanteurs favoris"}
 INVITES = {"Radio": "Nom ou style de radio…", "Podcast": "Nom ou style de podcast…", "Musique": "Artiste ou titre…"}
 FAVORIS = {"Radio": ("Mes radios", "d'une radio"), "Podcast": ("Mes podcasts", "d'un podcast"),
-           "Musique": ("Mes artistes et titres", "d'un artiste ou d'un titre")}  # titre, et quoi étoiler
+           "Musique": ("Mes playlists, artistes et titres", "d'un artiste ou d'un titre")}  # titre, et quoi étoiler
 ATTENTE = 350  # millisecondes sans rien écrire avant d'interroger les annuaires
 
 
 class Recherche(ctk.CTkFrame):
     """fenetre garde les favoris, communs à toutes les enceintes. lancer(écoute) s'exécute hors du fil graphique.
 
-    enchainer(titres, rang) joue une playlist ; sans titre, il arrête de suivre celle en cours.
+    enchainer(fiche) joue une playlist ; avec None, il arrête de suivre celle en cours.
     enceinte() donne le nom exact pour les demandes passant par Google ; sans elle, ces choix sont masqués.
     Sur le PC, musique(choix, texte) lance un artiste ou un titre et dit ce qui joue ; le reste se lance par son adresse.
     """
@@ -115,6 +114,13 @@ class Recherche(ctk.CTkFrame):
                 "etoile": None if choix["type"] in ("libre", "playlist") else self.fenetre.est_favori(choix),
                 "fleche": choix["type"] in ("podcast", "playlist")}
 
+    def _playlists(self):
+        """Celles de l'onglet Playlist ; une playlist vide n'a rien à jouer."""
+        collection = self.fenetre.collection
+        return [{"type": "playlist", "nom": collection.nom(f), "id": f["id"], "styles": [],
+                 "raison": f"{n} titre{'s' * (n > 1)}"} for f in collection.fiches
+                if (n := len(f["titres"]) if f["lue"] else f["nombre"])] if self.categorie == "Musique" else []
+
     def _sections(self):
         if self._emission and self._emission[0] is SORTIES:
             actuelle = self.fenetre.pc.sortie["id"]
@@ -137,8 +143,7 @@ class Recherche(ctk.CTkFrame):
         favoris, propositions = self.fenetre.favoris_de(self.categorie), self.fenetre.propositions.get(self.categorie)
         titre, quoi = FAVORIS[self.categorie]
         return [
-            {"titre": titre, "cases": [self._case(c) for c in [PLAYLIST] * (self.categorie == "Musique" and bool(favoris))
-                                       + self._possibles(favoris)],
+            {"titre": titre, "cases": [self._case(c) for c in [*self._playlists(), *self._possibles(favoris)]],
              "aide": f"Clique sur l'étoile {quoi} : ton favori restera ici, et je te proposerai ce qui y ressemble."},
             {"titre": annuaires.titre_propositions(self.categorie, favoris),
              # Un favori tout juste ajouté en sort sans attendre les nouvelles propositions.
@@ -169,10 +174,11 @@ class Recherche(ctk.CTkFrame):
             self._emission = None
             self.montrer()
             self._envoyer(valeur["id"])
-        elif valeur is PLAYLIST and action == "ouvrir":
+        elif valeur.get("type") == "playlist" and action == "ouvrir":
             self.fenetre._aller("Playlist")
-        elif valeur is PLAYLIST:
-            self.fenetre.preparer_playlist(self._enchainer)
+            self.fenetre._ouvrir(("playlist", valeur["id"]))
+        elif valeur.get("type") == "playlist":
+            self._enchainer(self.fenetre.collection.trouver(valeur["id"]))
         elif action == "ouvrir":
             self._ouvrir(valeur)
         elif "jour" in valeur:
@@ -183,7 +189,7 @@ class Recherche(ctk.CTkFrame):
             self._jouer(f"Je lance {valeur['nom']}…", lambda: {
                 "nom": valeur["nom"], "url": valeur["url"], "type": valeur.get("format", "audio/mpeg")})
         elif self._musique and annuaires.categorie(valeur) == "Musique":
-            self._enchainer(())
+            self._enchainer(None)
             texte = self._texte
             self._faire(f"Je lance {valeur['nom']}…", lambda: self._musique(valeur, texte), self.fenetre.dire)
         elif self._musique:
@@ -212,7 +218,7 @@ class Recherche(ctk.CTkFrame):
         self.fenetre.tache(executer, fini=fini)
 
     def _jouer(self, annonce, trouver):
-        self._enchainer(())
+        self._enchainer(None)
         def lancer():
             media = trouver()
             self._lancer(media)
@@ -222,7 +228,7 @@ class Recherche(ctk.CTkFrame):
 
     def _demander(self, choix):
         """Fait lancer par Google une radio, un artiste ou un titre, et affiche sa réponse."""
-        self._enchainer(())
+        self._enchainer(None)
         nom = self._texte if choix["type"] == "libre" else choix["nom"]
         if annuaires.categorie(choix) == "Radio" or self.categorie == "Radio":
             phrase = ecoute.demande_radio(nom, self._enceinte())

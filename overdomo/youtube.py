@@ -110,46 +110,34 @@ class YouTube:
             piste = self._trouver(demande, titre, artiste)
         return piste["id"] if piste else None
 
-    def rechercher(self, texte: str) -> list[dict]:
-        """Ce que YouTube Music propose pour ce texte, sans rien jouer : d'abord ses meilleurs résultats, puis d'autres titres."""
-        demande = self._demande = object()
-        with self._verrou:
-            self._ouvrir()
-            self.couper(True)
-            self._naviguer(f"{SITE}search?q={quote(texte, safe='')}")
-            vues, filtre, limite = {}, False, time.time() + PATIENCE / 2
-            while time.time() < limite and self._demande is demande:
-                avant = len(vues)
-                vues |= {p["id"]: p for p in self._js(_PISTES) or () if p["id"] not in vues}
-                if vues and not filtre:  # la suite arrive dans la même page
-                    filtre, limite = True, time.time() + 3
-                    if not self._js(_FILTRE_TITRES):
-                        break
-                elif filtre and len(vues) > max(avant, 15):
-                    break
-                time.sleep(0.15)
-        return list(vues.values())
-
     def _trouver(self, demande, titre, artiste):
         self._ouvrir()
         self._dans_tk(lambda: setattr(self._page, "is_muted", True))
         self._naviguer(f"{SITE}search?q={quote(f'{sans_details(titre)} {artiste}'.strip(), safe='')}")
         return self._chercher(demande, titre, artiste)
 
-    def jouer(self, titre: str, artiste: str, melange: bool, regler) -> str:
-        """Lance un titre, ou un mélange autour de lui. regler() pose la sortie et le volume, puis rend le son."""
+    def jouer(self, titre: str, artiste: str, melange: bool, regler, video: str | None = None) -> str:
+        """Lance un titre, ou un mélange autour de lui. regler() pose la sortie et le volume, puis rend le son.
+
+        video, si elle est connue, évite de chercher le titre.
+        """
         demande, self._voulu = object(), " · ".join(filter(None, (artiste, titre)))
         self._demande, self._recu, self.lancee = demande, {}, False
         try:
             with self._verrou:
-                return self._jouer(demande, titre, artiste, melange, regler)
+                return self._jouer(demande, titre, artiste, melange, regler, video)
         except BaseException:
             if self._demande is demande:
                 self.arreter()
             raise
 
-    def _jouer(self, demande, titre, artiste, melange, regler):
-        piste = self._trouver(demande, titre, artiste)
+    def _jouer(self, demande, titre, artiste, melange, regler, video):
+        if video:
+            self._ouvrir()
+            self.couper(True)
+            piste = {"id": video, "titre": titre}
+        else:
+            piste = self._trouver(demande, titre, artiste)
         if self._demande is not demande:
             return ""
         if not piste:

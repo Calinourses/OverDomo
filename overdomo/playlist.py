@@ -14,8 +14,9 @@ SUIVANT, INTERROMPUE, ECHEC = "suivant", "interrompue", "échec"
 class Playlist:
     """Suit la lecture d'une enceinte. suivre() dit quand passer au titre suivant, ou qu'autre chose a été lancé."""
 
-    def __init__(self, titres, rang=0, marge=MARGE):
+    def __init__(self, titres, rang=0, marge=MARGE, fiche=None):
         self.titres, self.rang, self.marge, self.echecs = titres, rang, marge, 0
+        self.fiche = fiche  # d'où viennent ces titres, voir collection.py
         self._attente, self._avant, self._piste = False, (None, 0), None
         self._debut = self._perdue = self._limite = 0
         self._reste = self._duree = None
@@ -23,6 +24,12 @@ class Playlist:
     @property
     def titre(self):
         return self.titres[self.rang]
+
+    def remplacer(self, titres):
+        """La playlist a été modifiée pendant l'écoute : le titre en cours continue, et la suite change."""
+        rang = next((n for n, t in enumerate(titres) if (t["nom"], t["artiste"]) == (self.titre["nom"], self.titre["artiste"])),
+                    max(0, min(self.rang, len(titres)) - 1))
+        self.titres, self.rang = titres, rang
 
     def demande(self, enceinte):
         """À appeler quand le titre courant est demandé à Google ; enceinte est l'état juste avant."""

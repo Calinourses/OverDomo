@@ -6,9 +6,9 @@ import time
 
 from . import OverDomoError, config
 from .assistant import Assistant
+from .collection import DROITS, Collection
 from .compte import Compte
 from .enceintes import Enceintes
-from .importation import DROITS, Importation
 from .misesajour import MisesAJour
 from .ordinateur import Ordinateur
 from .youtube import YouTube
@@ -46,8 +46,8 @@ def ouvrir(assistant: Assistant) -> None:
         threading.Thread(target=google.prechauffer, daemon=True).start()
     enceintes, pc, maj = Enceintes(), Ordinateur(config.charger()["pc"], YouTube(config.DOSSIER / "youtube")), MisesAJour()
     # Sa propre page : la musique du PC continue pendant un envoi.
-    importation = Importation(Compte("token_youtube.json", DROITS), YouTube(config.DOSSIER / "youtube"))
-    fenetre = Fenetre(assistant, enceintes, pc, maj, son, importation)
+    collection = Collection(Compte("token_youtube.json", DROITS), YouTube(config.DOSSIER / "youtube"))
+    fenetre = Fenetre(assistant, enceintes, pc, maj, son, collection)
     enceintes.demarrer()
     maj.demarrer()
     try:

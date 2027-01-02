@@ -48,16 +48,12 @@ def enregistrer(config: dict) -> None:
     ecrire(DOSSIER / "config.json", json.dumps(config, ensure_ascii=False, indent=2))
 
 
-def charger_playlist() -> dict:
-    """Dernière composition de « Ma playlist », et les chanteurs qu'elle suit."""
+def lire(nom: str) -> dict:
+    """Contenu d'un fichier du dossier personnel ; vide s'il manque ou s'il est illisible."""
     try:
-        return json.loads((DOSSIER / "playlist.json").read_text("utf-8"))
+        return json.loads((DOSSIER / nom).read_text("utf-8"))
     except (OSError, ValueError):
-        return {"chanteurs": [], "titres": []}
-
-
-def enregistrer_playlist(chanteurs: list[int], titres: list[dict]) -> None:
-    ecrire(DOSSIER / "playlist.json", json.dumps({"chanteurs": chanteurs, "titres": titres}, ensure_ascii=False))
+        return {}
 
 
 def projet_google() -> str:

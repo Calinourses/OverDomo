@@ -39,7 +39,7 @@ Si ton abonnement YouTube Music Premium est sur un autre compte que celui de la 
 Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suivant** affiche les autres tuiles.
 
 - **Son** : choisis une enceinte ou **Mon PC** en haut, puis règle le volume, la lecture et l'arrêt automatique. En dessous, cherche une radio, un podcast ou une musique. **Toutes** lance la même radio ou le même podcast partout, ou arrête tout.
-- **Playlist** : les titres de tes chanteurs favoris, où les écouter, et leur copie sur YouTube Music. **Mes playlists** montre toutes celles de ton compte YouTube Music.
+- **Playlist** : tes playlists, créées à partir des chanteurs que tu choisis, à écouter où tu veux et à envoyer sur YouTube Music.
 - **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce, et celui du haut toutes les lampes : il éteint tout si au moins une est allumée ; la flèche **›** montre ses lampes, et la flèche d'une lampe ouvre sa roue des couleurs, sa luminosité et son blanc. **Couleurs de la pièce** règle toutes les lampes allumées à la fois. Google n'accepte que des noms de couleurs : OverDomo envoie la teinte la plus proche parmi 36, ou parmi 8 si Google ne comprend pas le nom de la lampe en anglais.
 - **Autres** : climatiseurs, télévisions et prises. La flèche **›** ouvre les réglages d'un climatiseur ou d'une télévision.
 - **Réglages** : thème, image du menu, liste des appareils, vérification vocale et mises à jour.
@@ -58,49 +58,7 @@ Dans **Son**, choisis **Radio**, **Podcast** ou **Musique**. Chaque catégorie a
 
 Un clic lance la radio, le dernier épisode du podcast, l'artiste ou le titre. La flèche **›** d'un podcast montre ses 20 derniers épisodes. Pour la musique, choisis **Spotify** ou **YouTube Music** à droite du champ : OverDomo retient ton choix, et Google lance la musique sur l'enceinte.
 
-### Ma playlist
-
-L'onglet **Playlist** réunit tout. Dès qu'un artiste est en favori, elle contient jusqu'à 200 titres de tes chanteurs favoris, et d'eux seuls, à parts égales. Si tu n'as que des titres en favoris, elle prend leurs chanteurs. Avec peu de chanteurs, elle est plus courte : l'annuaire donne au plus 100 titres pour chacun. OverDomo la garde d'une fois à l'autre.
-
-- **Écouter sur** : clique sur une enceinte ou sur **Mon PC**. Un clic sur une autre y déplace la playlist, au début du titre en cours. Un clic sur un titre démarre à partir de là.
-- **Suivre tes favoris** : quand tu ajoutes ou retires un chanteur, la playlist s'adapte toute seule en gardant ses autres titres.
-- **Changer les titres** : prend d'autres titres des mêmes chanteurs.
-
-Dans **Son**, **Musique**, un clic sur **Ma playlist** la lance aussi sur l'enceinte choisie, et sa flèche **›** ouvre cet onglet. Pendant l'écoute, **Envoyer vers…** la déplace.
-
-Google ne lance qu'un titre à la fois : OverDomo demande chaque titre à la fin du précédent, et doit donc rester ouvert. Sur une enceinte, chaque titre compte dans les 500 demandes que Google accepte par jour ; sur **Mon PC**, il n'y a pas de limite. Sans YouTube Music Premium, ou Spotify Premium, sur le compte connecté, Google joue une station du même style à la place du titre.
-
 **Toutes** n'a pas de musique, car Google ne la lance que sur une enceinte à la fois.
-
-### Sur YouTube Music
-
-Le même onglet copie la playlist dans ton compte YouTube Music et l'y tient à jour :
-
-- **Envoyer** la crée la première fois, en privé, avec le nom de ton choix.
-- **Mettre à jour** y ajoute et en retire ce qui a changé. OverDomo ne touche ni aux titres que tu y ajoutes toi-même, ni à tes autres playlists, et ne remet pas ceux que tu en retires.
-- **Renommer** change son nom sur YouTube Music.
-
-Avant le premier envoi, clique sur **Connecter mon compte** :
-
-1. Avec le compte de ton projet Google, active **YouTube Data API v3** : le bouton **Activer YouTube** ouvre la bonne page.
-2. Si l'application est restée en mode test, ajoute ton compte YouTube dans **Audience**, **Utilisateurs tests**.
-3. Clique sur **Se connecter** et choisis le compte où tu écoutes YouTube Music. Il lui faut une chaîne YouTube.
-
-OverDomo cherche chaque nouveau titre sur YouTube Music, puis l'ajoute : compte quelques secondes par titre, en laissant le programme ouvert. YouTube accepte environ 199 changements par jour, séparément des 500 demandes de Google Assistant. Une mise à jour interrompue se continue plus tard, même après un redémarrage.
-
-### Toutes tes playlists YouTube Music
-
-Onglet **Playlist**, puis **Mes playlists** : toutes celles que tu as créées dans ton compte. Le bouton apparaît une fois ton compte connecté.
-
-- **Créer** : **Nouvelle playlist**, puis un nom par ligne pour en créer plusieurs d'un coup. Elles sont privées, sauf si tu choisis un autre accès.
-- **Modifier une playlist** : clique dessus. Change son nom, sa description ou son accès, puis **Enregistrer**. Coche des titres pour les retirer, les mettre au début ou à la fin, ou les **placer avant** un autre.
-- **Ajouter des titres** : écris un titre, un artiste, ou colle un lien YouTube, puis Entrée. Chaque clic ajoute un titre à la fin.
-- **En changer plusieurs à la fois** : coche-les dans la liste, puis change leur accès, ajoute-leur les mêmes titres ou supprime-les.
-- **Supprimer** : OverDomo montre le nom de chaque playlist et attend ta confirmation. C'est définitif, YouTube ne permet pas de les récupérer.
-
-Chaque playlist créée, modifiée ou supprimée, et chaque titre ajouté, retiré ou déplacé, compte pour un changement, parmi les 199 environ que YouTube accepte par jour. Si la limite arrive au milieu, ce qui est fait reste fait, et OverDomo dit où il s'est arrêté. Chercher un titre ne compte pas.
-
-Les playlists enregistrées d'autres personnes et celles que YouTube remplit tout seul, comme « Musique "J'aime" », n'y sont pas. Une playlist toute neuve peut mettre quelques secondes à apparaître ailleurs.
 
 ### Écouter sur le PC
 
@@ -109,11 +67,47 @@ Choisis **Mon PC** à côté de tes enceintes. OverDomo retient ce choix.
 - **Radio et podcast** : OverDomo les lit lui-même, sans passer par Google. Il doit donc rester ouvert.
 - **Sortie** : ce bouton montre tes casques, haut-parleurs et autres sorties audio. Le son change de sortie sans attendre, même pendant une écoute. **Choix de Windows** suit la sortie habituelle du PC. Si la sortie choisie ne répond pas, par exemple un casque éteint, OverDomo garde la précédente et le signale.
 - **Volume** : il règle seulement le son d'OverDomo, pas celui des autres programmes.
-- **Musique** : un clic sur un artiste ou un titre le lance directement, et **Ma playlist** enchaîne ses titres, comme sur une enceinte. Sur le PC, la musique vient toujours de YouTube Music : Spotify demanderait d'ouvrir un navigateur.
+- **Musique** : un clic sur un artiste ou un titre le lance directement, et une playlist enchaîne ses titres, comme sur une enceinte. Sur le PC, la musique vient toujours de YouTube Music : Spotify demanderait d'ouvrir un navigateur.
 
 La première fois, YouTube pose une question sur ses cookies : sa fenêtre s'ouvre pour que tu répondes. Pour écouter sans publicité, va dans **Réglages > YouTube Music sur le PC**, connecte ton compte Premium dans la fenêtre, puis ferme-la. OverDomo ne voit pas ton mot de passe. Ce compte peut être différent de celui de ta maison.
 
 OverDomo utilise pour cela le site officiel de YouTube Music, dans une fenêtre placée hors de l'écran. Si YouTube change son site, cette écoute peut cesser de fonctionner jusqu'à une mise à jour d'OverDomo. Elle a besoin de **Microsoft Edge WebView2**, déjà présent dans Windows 11.
+
+## Playlists
+
+L'onglet **Playlist** montre toutes tes playlists : celles créées dans OverDomo et celles de ton compte YouTube Music. Clique sur l'une d'elles pour l'ouvrir, ou sur **Nouvelle playlist**.
+
+### Créer et modifier
+
+1. Écris un nom.
+2. Dans **Chanteurs**, coche ceux que tu veux, ou cherche-les. OverDomo remplit la playlist avec leurs titres, à parts égales, jusqu'à 200. L'annuaire donne au plus 100 titres par chanteur.
+3. En dessous, il propose des artistes proches de ta playlist : d'abord ceux qui ressemblent à plusieurs de ses chanteurs. Chaque chanteur coché change les propositions.
+
+Décocher un chanteur retire ses titres. Dans **Titres**, cherche un titre pour l'ajouter seul, clique sur **✕** pour en retirer un, ou sur **D'autres titres** pour changer ceux de tes chanteurs. Un titre retiré à la main ne revient pas tout seul. Tout est gardé aussitôt dans OverDomo.
+
+### Écouter
+
+Allume l'interrupteur d'une ou de plusieurs enceintes, ou de **Mon PC**. La playlist démarre là où elle en est ailleurs, et un clic sur un titre la lance à partir de lui. Elle se lance aussi depuis **Son**, **Musique** ; sa flèche **›** ouvre sa page, et **Envoyer vers…** la déplace.
+
+- YouTube Music Premium ne joue que sur un appareil à la fois par compte. Pour plusieurs enceintes ensemble, crée un groupe d'enceintes dans Google Home : il apparaît à côté des autres.
+- Google ne lance qu'un titre à la fois : OverDomo demande chaque titre à la fin du précédent, et doit donc rester ouvert. Sur une enceinte, chaque titre compte dans les 500 demandes que Google accepte par jour ; sur **Mon PC**, il n'y a pas de limite.
+- Sans YouTube Music Premium, ou Spotify Premium, sur le compte connecté, Google joue une station du même style à la place du titre.
+
+### Sur YouTube Music
+
+**Envoyer** crée la playlist dans ton compte, ou y porte ce que tu as changé : nom, titres et accès. Rien n'y change sans ce clic. La page dit combien de titres seront ajoutés ou retirés.
+
+Ce que tu changes sur ton téléphone revient dans OverDomo quand tu ouvres la playlist, sauf dans les deux minutes qui suivent un envoi. **Options** règle qui peut l'écouter, l'ouvre sur YouTube Music ou la supprime.
+
+YouTube accepte environ 199 changements par jour : chaque titre ajouté ou retiré en compte un. Au-delà, la suite part toute seule le lendemain après 9 h, si OverDomo est ouvert. Pour chaque nouveau titre, compte quelques secondes de recherche.
+
+Avant le premier envoi, clique sur **Connecter YouTube Music** :
+
+1. Avec le compte de ton projet Google, active **YouTube Data API v3** : le bouton **Activer YouTube** ouvre la bonne page.
+2. Si l'application est restée en mode test, ajoute ton compte YouTube dans **Audience**, **Utilisateurs tests**.
+3. Clique sur **Se connecter** et choisis le compte où tu écoutes YouTube Music. Il lui faut une chaîne YouTube.
+
+Les playlists enregistrées d'autres personnes et celles que YouTube remplit tout seul, comme « Musique "J'aime" », n'y sont pas.
 
 ## Ranger, renommer, changer de pièce
 
@@ -188,7 +182,7 @@ Le dépôt GitHub doit exister, contenir au moins un commit et être public. San
 
 Ce que tu écris dans la recherche, les styles de tes favoris et tes artistes favoris sont envoyés à des annuaires publics, sans compte ni nom : Radio Browser pour les radios, Apple pour les podcasts, Deezer pour la musique.
 
-Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La connexion à YouTube Music y est aussi, dans le dossier `youtube`. La désinstallation ne les supprime pas. « Ma playlist » est dans `playlist.json`, et ce qui en est déjà sur YouTube Music dans `import.json`. Ne partage ni `token.json`, ni `token_enceintes.json`, ni `token_youtube.json`, ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
+Réglages, favoris, liste des appareils, adresse du compte et jeton Google sont dans `C:\Users\<ton nom>\.overdomo`. La connexion à YouTube Music y est aussi, dans le dossier `youtube`. La désinstallation ne les supprime pas. Tes playlists sont dans `playlists.json`. Ne partage ni `token.json`, ni `token_enceintes.json`, ni `token_youtube.json`, ni `client_secret….json`. Pour révoquer l'accès : https://myaccount.google.com/connections.
 
 ## Tests
 
