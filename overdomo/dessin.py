@@ -19,6 +19,7 @@ ARTISTE, NOTE, LISTE, ACTUALISER = "\ue77b", "\ue8d6", "\ue8fd", "\ue72c"
 LECTURE, RADIO, MICRO, ETOILE, ETOILE_PLEINE, RETOUR = "\ue768", "\uec05", "\ue720", "\ue734", "\ue735", "\ue76b"
 SYSTEME = "\ue7e8"
 CASQUE, HAUT_PARLEUR, PC, COCHE, ENVOI = "\ue7f6", "\ue7f5", "\ue977", "\ue73e", "\ue753"
+CASE, CASE_COCHEE, PLUS = "\ue739", "\ue73a", "\ue710"
 PRISE, CLIM = "prise", "clim"  # absentes de la police : dessinées
 F = 3  # dessiné plus grand puis réduit, pour des bords lisses
 
@@ -594,7 +595,8 @@ class Choix(_Toile):
 
     Section : titre, cases, et si besoin aide (texte quand elle est vide), colonnes, retour (vrai : ‹ devant le titre).
     Case : icone, nom, detail, etoile (vrai, faux ou None), fleche, et valeur, transmise à agir(action, valeur).
-    Actions : "lancer", "etoile", "ouvrir", "retour", et "survol" avec un nom trop long pour sa case, ou None.
+    Avec coche (vrai ou faux), une case à cocher remplace l'icône ; avec survol, une autre icône que « lecture ».
+    Actions : "lancer", "cocher", "etoile", "ouvrir", "retour", et "survol" avec un nom trop long pour sa case, ou None.
     """
 
     RANGEE, TITRE = 42, 26
@@ -688,14 +690,20 @@ class Choix(_Toile):
     def _case(self, i, k, case, x, y, w, h):
         t, s = self.theme, self.s
         survol = self._survol[0] if self._survol and self._survol[1:] == (i, k) and self._survol[0] != "page" else None
-        if survol not in self._images:
-            fond = t.melange(t.bordure, 0.55 if survol else 0.3)
-            self._images[survol] = ImageTk.PhotoImage(image_bouton(
+        coche = case.get("coche")
+        if (survol, coche) not in self._images:
+            fond = t.melange(t.action, 0.55 if survol else 0.4) if coche else t.melange(t.bordure, 0.55 if survol else 0.3)
+            self._images[survol, coche] = ImageTk.PhotoImage(image_bouton(
                 round(w), round(h), self.cget("bg"), fond, fond, t.melange(t.titre, 0.7 if survol else 0.3)), master=self)
-        self.create_image(x, y, image=self._images[survol], anchor="nw", tags="dessin")
+        self.create_image(x, y, image=self._images[survol, coche], anchor="nw", tags="dessin")
         milieu, droite = y + h / 2, x + w
         self._zones.append((x, y, droite, y + h, "lancer", i, k))
-        dessiner_icone(self, x + 22 * s, milieu, 16 * s, LECTURE if survol == "lancer" else case["icone"], t.titre)
+        if coche is None:
+            icone = case.get("survol", LECTURE) if survol == "lancer" else case["icone"]
+        else:
+            icone = CASE_COCHEE if coche else CASE
+            self._zones.append((x, y, x + 42 * s, y + h, "cocher", i, k))
+        dessiner_icone(self, x + 22 * s, milieu, 16 * s, icone, t.texte if survol == "cocher" or coche else t.titre)
         for action, icone, visible in (("ouvrir", CHEVRON, case.get("fleche")),
                                        ("etoile", ETOILE_PLEINE if case.get("etoile") else ETOILE, case.get("etoile") is not None)):
             if visible:

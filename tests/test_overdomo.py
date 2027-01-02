@@ -34,11 +34,13 @@ from overdomo import OverDomoError, config, misesajour, systeme
 from overdomo import appareils as ap
 from overdomo import annuaires, dessin, ecoute, ordinateur, recherche, youtube
 from overdomo.dessin import Bouton, Choix, Tuile
+from overdomo.bibliotheque import Bibliotheque
 from overdomo.assistant import SCOPES, Assistant, html_en_texte
 from overdomo.compte import IDENTITE
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
 from overdomo.importation import Importation
+from overdomo.page_bibliotheque import PageAjout, PageListes, PageNouvelle, PageTitres
 from overdomo.page_playlist import PagePlaylist
 from overdomo.ordinateur import Ordinateur
 from overdomo.playlist import ECHEC, INTERROMPUE, SUIVANT, Playlist
@@ -851,6 +853,25 @@ class TestYouTube(unittest.TestCase):
         self.assertFalse(self.y.active)
 
 
+    def test_rechercher(self):
+        """Les meilleurs résultats d'abord, puis ceux du filtre « Titres », sans doublon ni lecture."""
+        graal, danse = self.piste("Le Graal", "Kyo", "1"), self.piste("Dernière danse", "Kyo", "2")
+        filtres = []
+
+        def js(code):
+            if code is youtube._PISTES:
+                return self.pistes
+            filtres.append(code)
+            self.pistes = [danse, {**graal, "detail": "Titre • Kyo"}]
+            return True
+
+        self.y._js, self.pistes = js, [graal]
+        with patch.object(youtube.time, "time", side_effect=itertools.count()), patch.object(youtube.time, "sleep"):
+            self.assertEqual(self.y.rechercher("kyo & co"), [graal, danse])
+        self.assertEqual((self.ordre, filtres), (["https://music.youtube.com/search?q=kyo%20%26%20co"], [youtube._FILTRE_TITRES]))
+        self.assertTrue(self.y._page.is_muted)
+
+
 class FauxYouTube:
     """Se comporte comme l'accès officiel de YouTube, avec une seule playlist."""
 
@@ -1037,6 +1058,174 @@ class TestImportation(unittest.TestCase):
             self.assertFalse(envoi.result(5))
         self.assertEqual((self.yt.demandes, len(i.bilan(self.titres("T1", "T2"))[0]), i.en_cours), ([], 2, False))
         self.page.arreter.assert_called_once()
+
+
+class FauxCompteYouTube:
+    """L'accès officiel de YouTube, avec autant de playlists que voulu : {id: (snippet, acces, [(element, video)])}."""
+
+    def __init__(self, **playlists):
+        self.listes, self.demandes, self.refus, self.numero = {}, [], [], 0
+        for nom, videos in playlists.items():
+            ident = self.post_playlists({}, {"snippet": {"title": nom, "description": ""}, "status": {"privacyStatus": "private"}})["id"]
+            for v in videos:
+                self.post_playlistItems({}, {"snippet": {"playlistId": ident, "resourceId": {"videoId": v}}})
+
+    def __call__(self, methode, adresse, params, json, headers, timeout):
+        quoi = adresse.rsplit("/", 1)[1]
+        self.demandes.append(f"{methode} {quoi}")
+        if refus := self.refus.pop(0) if self.refus else None:
+            return MagicMock(ok=False, status_code=refus[0], **{"json.return_value": {"error": {"errors": [{"reason": refus[1]}]}}})
+        reponse = getattr(self, f"{methode.lower()}_{quoi}")(params, json)
+        return MagicMock(ok=True, content=b"x" if reponse else b"", **{"json.return_value": reponse})
+
+    def _page(self, elements, params):
+        debut = int(params.get("pageToken", 0))
+        return {"items": elements[debut:debut + 2], **({"nextPageToken": str(debut + 2)} if debut + 2 < len(elements) else {})}
+
+    def get_playlists(self, params, _):
+        return self._page([{"id": i, "snippet": s, "status": {"privacyStatus": a}, "contentDetails": {"itemCount": len(e)}}
+                           for i, (s, a, e) in self.listes.items()], params)
+
+    def post_playlists(self, _, json):
+        self.numero += 1
+        self.listes[f"PL{self.numero}"] = [json["snippet"], json["status"]["privacyStatus"], []]
+        return {"id": f"PL{self.numero}"}
+
+    def put_playlists(self, _, json):
+        self.listes[json["id"]][:2] = json["snippet"], json["status"]["privacyStatus"]
+        return {"id": json["id"]}
+
+    def delete_playlists(self, params, _):
+        del self.listes[params["id"]]
+
+    def get_playlistItems(self, params, _):
+        return self._page([{"id": e, "snippet": {"title": f"Titre {v}", "videoOwnerChannelTitle": "Kyo - Topic", "resourceId": {"videoId": v}}}
+                           for e, v in self.listes[params["playlistId"]][2]], params)
+
+    def post_playlistItems(self, _, json):
+        self.numero += 1
+        self.listes[json["snippet"]["playlistId"]][2].append((f"E{self.numero}", json["snippet"]["resourceId"]["videoId"]))
+        return {"id": f"E{self.numero}"}
+
+    def put_playlistItems(self, _, json):
+        elements = self.listes[json["snippet"]["playlistId"]][2]
+        element = next(e for e in elements if e[0] == json["id"])
+        elements.remove(element)
+        elements.insert(json["snippet"]["position"], element)
+        return {"id": json["id"]}
+
+    def delete_playlistItems(self, params, _):
+        for liste in self.listes.values():
+            liste[2] = [e for e in liste[2] if e[0] != params["id"]]
+
+    def noms(self):
+        return [s["title"] for s, _, _ in self.listes.values()]
+
+    def videos(self, nom):
+        return "".join(v for s, _, e in self.listes.values() if s["title"] == nom for _, v in e)
+
+
+class TestBibliotheque(unittest.TestCase):
+    def setUp(self):
+        self.compte, self.page = MagicMock(expire=False), MagicMock()
+        self.compte.entete.return_value = {"Authorization": "Bearer x"}
+        self.yt = FauxCompteYouTube(Route="abcde", Calme="xy", Fête="")
+        self.attentes = patch("overdomo.importation.time.sleep").start()
+        patch("overdomo.importation.requests.request", self.yt).start()
+        self.addCleanup(patch.stopall)
+        self.addCleanup(Path(config.DOSSIER, "import.json").unlink, missing_ok=True)
+        self.envoi = Importation(self.compte, self.page)
+        self.b = Bibliotheque(self.envoi)
+        self.b.lire()
+        self.ids = {p["nom"]: p["id"] for p in self.b.listes}
+
+    def suivie(self):
+        """Ce que montre OverDomo, sans relire ; puis la même chose relue sur YouTube."""
+        montre = self.b.listes
+        self.b.lire()
+        self.assertEqual(*(sorted(listes, key=lambda p: p["id"]) for listes in (montre, self.b.listes)))
+        return [(p["nom"], p["acces"], p["titres"]) for p in montre]
+
+    def test_creer_plusieurs(self):
+        crees = self.b.creer(["Sport", "Été"], "Pour bouger", "unlisted")
+        self.assertEqual(self.suivie()[:2], [("Été", "unlisted", 0), ("Sport", "unlisted", 0)])
+        self.assertEqual([self.b.trouver(i)["nom"] for i in crees], ["Sport", "Été"])
+        self.assertEqual(self.yt.listes[crees[0]][0]["description"], "Pour bouger")
+        b = Bibliotheque(self.envoi)  # avant toute lecture : les autres playlists ne sont pas oubliées
+        b.creer(["Seule"], "", "private")
+        self.assertEqual(len(b.listes), 6)
+
+    def test_modifier(self):
+        self.yt.listes[self.ids["Route"]][0] |= {"defaultLanguage": "fr", "description": "Ancienne"}
+        self.b.lire()
+        self.b.modifier(self.ids["Route"], "Vacances", "Nouvelle", "public")
+        self.assertEqual(self.yt.listes[self.ids["Route"]][:2],
+                         [{"title": "Vacances", "description": "Nouvelle", "defaultLanguage": "fr"}, "public"])
+        self.yt.demandes.clear()
+        self.b.partager(list(self.ids.values()), "public")  # celle qui l'est déjà ne compte pas dans la limite du jour
+        self.assertEqual(self.yt.demandes, ["PUT playlists"] * 2)
+        self.assertEqual({a for _, a, _ in self.yt.listes.values()}, {"public"})
+        self.assertEqual(self.yt.listes[self.ids["Route"]][0]["description"], "Nouvelle")  # rien d'autre n'est effacé
+
+    def test_supprimer_plusieurs(self):
+        self.envoi.suivi |= {"playlist": self.ids["Calme"], "mis": ["x"]}  # la copie de « Ma playlist »
+        self.b.supprimer([self.ids["Route"], self.ids["Calme"]])
+        self.assertEqual((self.yt.noms(), self.suivie()), (["Fête"], [("Fête", "private", 0)]))
+        self.assertEqual((self.envoi.suivi["playlist"], self.envoi.suivi["mis"]), (None, []))
+        self.yt.refus = [(404, "playlistNotFound")] * 4  # supprimée ailleurs entre-temps
+        self.b.supprimer([self.ids["Fête"]])
+        self.assertEqual(self.b.listes, [])
+
+    def test_titres(self):
+        route = self.ids["Route"]
+        self.b.lire_titres(route)
+        titres = self.b.contenus[route]
+        self.assertEqual((titres[0]["nom"], titres[0]["artiste"]), ("Titre a", "Kyo"))
+        e = {t["video"]: t["element"] for t in titres}
+
+        def ordre():
+            videos = "".join(t["video"] for t in self.b.contenus[route])
+            self.assertEqual(videos, self.yt.videos("Route"))
+            return videos
+
+        for deplaces, avant, attendu in (("ac", "e", "bdace"), ("ce", "b", "cebda"), ("bd", None, "ceabd"), ("d", "c", "dceab")):
+            self.b.placer(route, [e[v] for v in deplaces], avant and e[avant])
+            self.assertEqual(ordre(), attendu)
+        self.yt.demandes.clear()
+        self.b.placer(route, [e["d"]], e["c"])  # déjà à sa place
+        self.assertEqual(self.yt.demandes, [])
+        self.b.retirer(route, [e["c"], e["a"]])
+        self.assertEqual((ordre(), self.b.trouver(route)["titres"]), ("deb", 3))
+        self.b.ajouter([route, self.ids["Fête"]], {"id": "z"})
+        self.assertEqual((self.yt.videos("Route"), self.yt.videos("Fête")), ("debz", "z"))
+        self.assertEqual(self.b.trouver(route)["titres"], 4)
+
+    def test_refus(self):
+        """Ce qui est fait reste fait, et le message dit où le changement s'est arrêté."""
+        for raison, attendu in (("quotaExceeded", "demain"), ("manualSortRequired", "Manuel"), ("autre", "autre")):
+            self.yt.refus = [(403, raison)]
+            with self.assertRaisesRegex(OverDomoError, attendu):
+                self.b.creer(["Non"], "", "private")
+        self.yt.refus = [None, None, (403, "quotaExceeded")]
+        with self.assertRaisesRegex(OverDomoError, "Arrêté après 2 sur 3. Limite de YouTube"):
+            self.b.supprimer(list(self.ids.values()))
+        self.assertEqual((self.yt.noms(), [p["nom"] for p in self.b.listes], self.b.occupee), (["Fête"], ["Fête"], False))
+        with self.envoi.seul(), self.assertRaisesRegex(OverDomoError, "déjà en cours"):
+            self.b.creer(["Non"], "", "private")
+
+    def test_chercher(self):
+        self.page.rechercher.return_value = [{"id": "x", "titre": "Le Graal", "detail": "Kyo"}]
+        self.assertEqual(self.b.chercher("graal")[0]["titre"], "Le Graal")
+        with patch("overdomo.bibliotheque.lire_fiche", return_value=("Le Graal", "Kyo - Topic")) as fiche:
+            for lien in ("https://youtu.be/abcdefghi-_?si=x", "https://music.youtube.com/watch?v=abcdefghi-_&list=RD",
+                         "https://www.youtube.com/watch?list=PL&v=abcdefghi-_"):
+                self.assertEqual(self.b.chercher(lien), [{"id": "abcdefghi-_", "titre": "Le Graal", "detail": "Kyo"}])
+            fiche.return_value = "", ""
+            self.assertEqual(self.b.chercher(lien), [])
+        self.page.rechercher.assert_called_once()
+        self.envoi.avancement = 0, 3  # la mise à jour de « Ma playlist » se sert de la même page
+        with self.assertRaisesRegex(OverDomoError, "sera fini"):
+            self.b.chercher("graal")
 
 
 class TestFenetre(unittest.TestCase):
@@ -2021,6 +2210,133 @@ class TestFenetre(unittest.TestCase):
         self.f.playlist = self.titres(*(f"N{i}" for i in range(200)))
         self.attendre(lambda: page.l_youtube.cget("text") == "Titres : 200 à ajouter, 2 à retirer, en 2 jours")
 
+    def page(self, genre):
+        return next((e for e in self.f.page.winfo_children() if isinstance(e, genre)), None)
+
+    def test_bibliotheque(self):
+        """Créer, ouvrir, modifier et supprimer plusieurs playlists, depuis l'onglet Playlist."""
+        yt = FauxCompteYouTube(Route="abcde", Calme="xy")
+        self.importation.compte.connecte.return_value = True
+        question = self.f._question = MagicMock(return_value=False)
+        with patch("overdomo.importation.requests.request", yt):
+            page = self.page_playlist()
+            self.attendre(lambda: page.b_toutes.winfo_manager())
+            page.b_toutes.invoke()
+            page = self.page(PageListes)
+            self.attendre(lambda: list(self.cases(page)) == ["Route", "Calme"])
+            self.assertEqual(self.cases(page)["Route"]["detail"], "5 titres · Privée")
+            self.assertEqual(page.b_supprimer.cget("state"), "disabled")
+            yt.listes["PL99"] = [{"title": "Du téléphone"}, "private", []]
+            page = self.page_playlist()
+            self.attendre(lambda: page.b_toutes.winfo_manager())
+            page.b_toutes.invoke()  # relue à chaque ouverture
+            page = self.page(PageListes)
+            self.attendre(lambda: list(self.cases(page)) == ["Route", "Calme", "Du téléphone"])
+            del yt.listes["PL99"]
+            self.f.bibliotheque.lire()
+
+            dict(self.boutons(page))["Nouvelle playlist"].invoke()
+            page = self.page(PageNouvelle)
+            page.noms.insert("1.0", "Sport\n\n  <Été>  indien \nSport")
+            self.attendre(lambda: page.b_creer.cget("text") == "Créer 2 playlists" and page.b_creer.cget("state") == "normal")
+            page.b_creer.invoke()
+            self.attendre(lambda: self.page(PageListes))  # les nouvelles sont déjà cochées
+            page = self.page(PageListes)
+            self.assertEqual(yt.noms(), ["Route", "Calme", "Sport", "Été indien"])
+            self.assertEqual([n for n, c in self.cases(page).items() if c["coche"]], ["Été indien", "Sport"])
+            self.attendre(lambda: page.acces.get() == "Privée")
+            page._partager("Publique")
+            self.attendre(lambda: page.acces.get() == "Publique")
+            self.assertEqual([a for _, a, _ in yt.listes.values()], ["private"] * 2 + ["public"] * 2)
+
+            page.b_supprimer.invoke()  # refusé : rien ne part
+            self.assertIn("•  Sport (0 titre)", question.call_args.args[1])
+            self.assertNotIn("Route", question.call_args.args[1])
+            self.assertEqual(len(yt.listes), 4)
+            question.return_value = True
+            self.attendre(lambda: page.b_supprimer.cget("state") == "normal")
+            page.b_supprimer.invoke()
+            self.attendre(lambda: list(self.cases(page)) == ["Route", "Calme"])
+            self.assertEqual((yt.noms(), self.messages[-1]), (["Route", "Calme"], "2 playlists supprimées."))
+
+            page.b_tout.invoke()
+            self.assertEqual((page.b_tout.cget("text"), len(page.cochees)), ("Tout décocher", 2))
+            page.b_tout.invoke()
+            self.assertEqual(page.cochees, set())
+            page._agir("lancer", "PL1")
+            page = self.page(PageTitres)
+            self.attendre(lambda: len(self.cases(page)) == 5)
+            self.assertEqual(page.b_enregistrer.cget("state"), "disabled")  # rien n'a changé
+            page.nom.delete(0, "end")
+            page.nom.insert(0, "Vacances")
+            page.description.insert(0, "Sur la route")
+            self.attendre(lambda: page.b_enregistrer.cget("state") == "normal")
+            page.b_enregistrer.invoke()
+            self.attendre(lambda: page.l_titre.cget("text") == "Vacances" and page.b_enregistrer.cget("state") == "disabled")
+            self.assertEqual(yt.listes["PL1"][:2], [{"title": "Vacances", "description": "Sur la route"}, "private"])
+
+            def cocher(*videos):
+                self.attendre(lambda: not self.f.bibliotheque.occupee)
+                for v in videos:
+                    page._agir("cocher", self.cases(page)[f"Titre {v}"]["valeur"])
+
+            cocher("a", "c")
+            page.b_avant.invoke()
+            self.assertEqual(page.b_avant.cget("text"), "Annuler")
+            page._agir("lancer", self.cases(page)["Titre c"]["valeur"])
+            self.assertIn("pas coché", self.messages[-1])
+            page._agir("lancer", self.cases(page)["Titre e"]["valeur"])
+            self.attendre(lambda: list(self.cases(page)) == [f"Titre {v}" for v in "bdace"])
+            self.attendre(lambda: page.b_debut.cget("state") == "normal")
+            page.b_debut.invoke()
+            self.attendre(lambda: yt.videos("Vacances") == "acbde" and not self.f.bibliotheque.occupee)
+            self.attendre(lambda: page.b_retirer.cget("state") == "normal")
+            page.b_retirer.invoke()
+            self.attendre(lambda: list(self.cases(page)) == [f"Titre {v}" for v in "bde"])
+            self.assertEqual(yt.videos("Vacances"), "bde")
+            self.attendre(lambda: page.b_supprimer.cget("state") == "normal")
+            page.b_supprimer.invoke()
+            self.attendre(lambda: self.page(PageListes) and list(self.cases(self.page(PageListes))) == ["Calme"])
+
+    def test_ajouter_des_titres(self):
+        """Deux clics de suite : les deux titres partent, l'un après l'autre, dans chaque playlist choisie."""
+        yt = FauxCompteYouTube(Route="a", Calme="")
+        self.importation.compte.connecte.return_value, suite = True, threading.Event()
+        pistes = [{"id": i, "titre": n, "detail": "Kyo"} for i, n in (("g", "Le Graal"), ("d", "Dernière danse"))]
+        self.importation.page.rechercher.return_value = pistes
+
+        def demander(*demande, **reste):
+            suite.wait(5)
+            return yt(*demande, **reste)
+
+        with patch("overdomo.importation.requests.request", demander):
+            suite.set()
+            self.f.bibliotheque.lire()
+            self.f._ouvrir(("ajout", ("PL1", "PL3")))
+            page = self.page(PageAjout)
+            self.assertEqual(page.l_titre.cget("text"), "Ajouter à 2 playlists")
+            page.champ.insert(0, " kyo ")
+            page.b_chercher.invoke()
+            self.attendre(lambda: list(self.cases(page)) == ["Le Graal", "Dernière danse"])
+            self.importation.page.rechercher.assert_called_once_with("kyo")
+            suite.clear()
+            for piste in (*pistes, pistes[0]):
+                page._agir("lancer", piste)
+            self.assertEqual([c["detail"] for c in self.cases(page).values()], ["J'ajoute…"] * 2)
+            suite.set()
+            self.attendre(lambda: [c["detail"] for c in self.cases(page).values()] == ["Ajouté"] * 2)
+            self.assertEqual((yt.videos("Route"), yt.videos("Calme")), ("agd", "gd"))
+            page._agir("lancer", pistes[0])
+            self.assertIn("vient d'être ajouté", self.messages[-1])
+            self.importation.page.rechercher.side_effect = OverDomoError("panne")
+            page.b_chercher.invoke()
+            self.attendre(lambda: self.messages[-1] == "panne" and page._texte is None)
+            self.importation.page.liberer.assert_not_called()
+            dict(self.boutons(page))["‹  Retour"].invoke()
+            self.importation.page.liberer.assert_called_once()
+            self.attendre(lambda: self.cases(self.page(PageListes))["Route"]["detail"] == "3 titres · Privée")
+            self.assertEqual(self.page(PageListes).cochees, {"PL1", "PL3"})
+
     def test_favori_retire_des_propositions(self):
         salon = self.deux_enceintes()[0]["recherche"]
         a, b = (annuaires._choix("artiste", n, ident=i) for i, n in enumerate("AB", 1))
@@ -2084,6 +2400,11 @@ class TestFenetre(unittest.TestCase):
         self.assertEqual(faits[-1], ("survol", cases[0]["nom"]))
         grille._survoler(None)
         self.assertEqual(faits[-1], ("survol", None))
+        # Avec une case à cocher, le reste de la case garde son action.
+        grille.montrer([{"titre": "C", "cases": [{"icone": "x", "nom": "N", "detail": "d", "coche": True, "valeur": 7}]}])
+        for x in (5, 41 * s, 43 * s):
+            grille._clic(MagicMock(x=x, y=grille._zones[0][1] + 5))
+        self.assertEqual(faits[-3:], [("cocher", 7), ("cocher", 7), ("lancer", 7)])
 
     def test_radio_ecrite(self):
         cuisine = self.deux_enceintes()[1]["recherche"]

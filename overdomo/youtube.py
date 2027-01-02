@@ -110,6 +110,26 @@ class YouTube:
             piste = self._trouver(demande, titre, artiste)
         return piste["id"] if piste else None
 
+    def rechercher(self, texte: str) -> list[dict]:
+        """Ce que YouTube Music propose pour ce texte, sans rien jouer : d'abord ses meilleurs résultats, puis d'autres titres."""
+        demande = self._demande = object()
+        with self._verrou:
+            self._ouvrir()
+            self.couper(True)
+            self._naviguer(f"{SITE}search?q={quote(texte, safe='')}")
+            vues, filtre, limite = {}, False, time.time() + PATIENCE / 2
+            while time.time() < limite and self._demande is demande:
+                avant = len(vues)
+                vues |= {p["id"]: p for p in self._js(_PISTES) or () if p["id"] not in vues}
+                if vues and not filtre:  # la suite arrive dans la même page
+                    filtre, limite = True, time.time() + 3
+                    if not self._js(_FILTRE_TITRES):
+                        break
+                elif filtre and len(vues) > max(avant, 15):
+                    break
+                time.sleep(0.15)
+        return list(vues.values())
+
     def _trouver(self, demande, titre, artiste):
         self._ouvrir()
         self._dans_tk(lambda: setattr(self._page, "is_muted", True))

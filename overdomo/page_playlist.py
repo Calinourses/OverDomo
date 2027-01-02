@@ -15,6 +15,11 @@ def pluriel(n: int, mot: str) -> str:
     return f"{n} {mot}{'s' * (n > 1)}"
 
 
+def nom_valable(texte: str) -> str:
+    """Un nom tel que YouTube l'accepte ; vide s'il n'en reste rien."""
+    return " ".join(texte.replace("<", "").replace(">", "").split())[:NOM_MAX]
+
+
 class PagePlaylist(ctk.CTkFrame):
     """Suit l'état de fenetre deux fois par seconde ; seul ce qui a changé est redessiné."""
 
@@ -42,8 +47,9 @@ class PagePlaylist(ctk.CTkFrame):
         cadre, p = f._panneau(self)
         cadre.pack(fill="x", pady=(10, 0))
         ligne = f._ligne(p)
-        self.b_compte = f._bouton(ligne, "Mon compte", lambda: f._ouvrir(("youtube",)), width=160)
+        self.b_compte = f._bouton(ligne, "Mon compte", lambda: f._ouvrir(("youtube",)), width=110)
         self.b_compte.pack(side="right")
+        self.b_toutes = f._bouton(ligne, "Mes playlists", lambda: f._ouvrir(("bibliotheque", (), True)), width=120)
         f._texte(ligne, "Sur YouTube Music", gras=True, taille=16).pack(side="left")
         self.l_youtube = f._texte(ligne, couleur=f.t.pale)
         self.l_youtube.pack(side="left", padx=(12, 0))
@@ -143,6 +149,7 @@ class PagePlaylist(ctk.CTkFrame):
             texte = self._difference(envoi)
         f._ecrire(self.l_youtube, texte)
         f._ecrire(self.b_compte, "Mon compte" if connecte else "Connecter mon compte")
+        f._montrer(self.b_toutes, connecte, side="right", padx=(0, 8), after=self.b_compte)
         f._montrer(self.c_youtube, connecte, fill="x", pady=(10, 0))
         for bouton in (self.b_voir, self.b_renommer):
             f._montrer(bouton, en_ligne, side="right", padx=(8, 0), before=self.nom)
@@ -212,7 +219,7 @@ class PagePlaylist(ctk.CTkFrame):
 
     def _nouveau_nom(self):
         """Le nom écrit, s'il a été changé."""
-        nom = " ".join(self.nom.get().replace("<", "").replace(">", "").split())[:NOM_MAX]
+        nom = nom_valable(self.nom.get())
         return nom if nom and nom != self.fenetre.importation.suivi["nom"] else None
 
     def _renommer(self):

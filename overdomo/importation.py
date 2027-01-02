@@ -33,7 +33,7 @@ _EXPLICATIONS = {
                      "après 9 h du matin : la mise à jour reprendra où elle en est."}
 
 
-class _Refus(OverDomoError):
+class Refus(OverDomoError):
     def __init__(self, raison, code):
         super().__init__(_EXPLICATIONS.get(raison, f"YouTube a refusé la demande ({raison})."))
         self.raison, self.titre = raison, code in (400, 404) and raison not in _EXPLICATIONS
@@ -43,7 +43,7 @@ def _cle(titre: dict) -> str:
     return f"{titre['nom']} de {titre['artiste']}"
 
 
-def _lire_fiche(video: str) -> tuple[str, str]:
+def lire_fiche(video: str) -> tuple[str, str]:
     """(nom, chaîne) d'une vidéo ; vides si elle n'est plus publique."""
     try:
         r = requests.get(FICHE, params={"url": f"https://www.youtube.com/watch?v={video}", "format": "json"}, timeout=20)
@@ -110,22 +110,22 @@ class Importation:
         """Titres de la playlist envoyée par la version 2026.12.30.115 ; garder() les retient ensuite."""
         videos = self.suivi["mis"]
         with ThreadPoolExecutor(8) as fils:
-            lus = [*fils.map(_lire_fiche, videos), *((t["nom"], t["artiste"]) for t in self._reste)]
+            lus = [*fils.map(lire_fiche, videos), *((t["nom"], t["artiste"]) for t in self._reste)]
         titres = annuaires.retrouver(favoris, lus)
         self.suivi["ids"] |= {_cle(t): video for t, video in zip(titres, videos) if t}
         self.a_retrouver = False
         return annuaires.uniques([t for t in titres if t])
 
     def renommer(self, nom: str) -> None:
-        with self._seul():
+        with self.seul():
             fiche = self._fiche()
             if not fiche:
-                raise _Refus("playlistNotFound", 404)
+                raise Refus("playlistNotFound", 404)
             self._nommer(nom, fiche)
 
     def mettre_a_jour(self, titres: list[dict], nom: str | None = None) -> bool:
         """Crée la playlist, ou y ajoute et en retire ce qui a changé ; faux après arreter(). Un nom donné remplace l'actuel."""
-        with self._seul():
+        with self.seul():
             self._arret.clear()
             self._refuses, self.avancement = 0, (0, 0)
             try:
@@ -154,7 +154,7 @@ class Importation:
     # --- Un changement à la fois ---
 
     @contextlib.contextmanager
-    def _seul(self):
+    def seul(self):
         if not self._occupe.acquire(blocking=False):
             raise OverDomoError("Une mise à jour sur YouTube Music est déjà en cours.")
         try:
@@ -176,7 +176,7 @@ class Importation:
             self._inserer(video)
             s["mis"].append(video)
             self._refuses = 0
-        except _Refus as refus:
+        except Refus as refus:
             self._refuses += 1
             if not refus.titre or self._refuses == REFUS:
                 raise
@@ -186,25 +186,25 @@ class Importation:
     def _inserer(self, video):
         s = self.suivi
         if not s["playlist"]:
-            s["playlist"] = self._demander("POST", "playlists", {"part": "snippet,status"}, {
+            s["playlist"] = self.demander("POST", "playlists", {"part": "snippet,status"}, {
                 "snippet": {"title": s["nom"], "description": "Mes chanteurs favoris, choisis par OverDomo."},
                 "status": {"privacyStatus": "private"}})["id"]
             self.garder()
         try:
-            self._demander("POST", "playlistItems", {"part": "snippet"}, {"snippet": {
+            self.demander("POST", "playlistItems", {"part": "snippet"}, {"snippet": {
                 "playlistId": s["playlist"], "resourceId": {"kind": "youtube#video", "videoId": video}}})
-        except _Refus as refus:
+        except Refus as refus:
             if refus.raison == "videoAlreadyInPlaylist":  # la réponse au premier essai s'était perdue
                 return
             if refus.raison == "playlistNotFound":
-                self._oublier()
+                self.oublier()
             raise
 
     def _retirer(self, video, elements):
         for ident in elements.get(video, ()):
             try:
-                self._demander("DELETE", "playlistItems", {"id": ident})
-            except _Refus as refus:
+                self.demander("DELETE", "playlistItems", {"id": ident})
+            except Refus as refus:
                 if refus.raison != "playlistItemNotFound":
                     raise
         self.suivi["mis"].remove(video)
@@ -212,23 +212,23 @@ class Importation:
 
     # --- La playlist sur YouTube ---
 
-    def _oublier(self):
+    def oublier(self):
         self.suivi |= {"playlist": None, "mis": []}
         self.garder()
 
     def _fiche(self):
         """Nom et description actuels ; rien si la playlist a été supprimée, et une nouvelle prendra sa place."""
         for essai in range(2):  # une playlist toute neuve reste introuvable quelques secondes
-            if fiches := self._demander("GET", "playlists", {"part": "snippet", "id": self.suivi["playlist"]})["items"]:
+            if fiches := self.demander("GET", "playlists", {"part": "snippet", "id": self.suivi["playlist"]})["items"]:
                 return fiches[0]["snippet"]
             if not essai:
                 time.sleep(3)
-        self._oublier()
+        self.oublier()
         return None
 
     def _nommer(self, nom, fiche):
         if fiche:  # YouTube efface ce qui n'est pas renvoyé avec le nom
-            self._demander("PUT", "playlists", {"part": "snippet"}, {"id": self.suivi["playlist"], "snippet": {
+            self.demander("PUT", "playlists", {"part": "snippet"}, {"id": self.suivi["playlist"], "snippet": {
                 **{k: fiche[k] for k in ("description", "defaultLanguage") if fiche.get(k)}, "title": nom}})
         self.suivi["nom"] = nom
         self.garder()
@@ -237,7 +237,7 @@ class Importation:
         """(identifiant dans la playlist, titre) de chaque élément."""
         lus, suite = [], {}
         while True:
-            page = self._demander("GET", "playlistItems", {
+            page = self.demander("GET", "playlistItems", {
                 "part": "snippet", "playlistId": self.suivi["playlist"], "maxResults": 50, **suite})
             lus += [(e["id"], e["snippet"]) for e in page["items"]]
             if not page.get("nextPageToken"):
@@ -250,7 +250,7 @@ class Importation:
             elements.setdefault(e["resourceId"]["videoId"], []).append(ident)
         return elements
 
-    def _demander(self, methode, quoi, parametres, contenu=None):
+    def demander(self, methode, quoi, parametres, contenu=None):
         for essai in range(ESSAIS):
             try:
                 r = requests.request(methode, API + quoi, params=parametres, json=contenu, headers=self.compte.entete(), timeout=20)
@@ -268,5 +268,5 @@ class Importation:
             passager = raison in ("rateLimitExceeded", "playlistNotFound") or r.status_code >= 500 or (
                 r.status_code == 409 and raison != "videoAlreadyInPlaylist")
             if not passager or essai == ESSAIS - 1:
-                raise _Refus(raison, r.status_code)
+                raise Refus(raison, r.status_code)
             time.sleep(2 ** essai)

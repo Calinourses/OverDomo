@@ -14,7 +14,9 @@ import customtkinter as ctk
 from . import VERSION, OverDomoError, annuaires, config, ecoute, systeme
 from . import appareils as ap
 from . import dessin
+from .bibliotheque import Bibliotheque
 from .ordinateur import PC
+from .page_bibliotheque import PageAjout, PageListes, PageNouvelle, PageTitres
 from .page_playlist import PagePlaylist
 from .playlist import ECHEC, MARGE, SUIVANT, Playlist
 from .recherche import Recherche
@@ -26,7 +28,7 @@ ETATS = {"PLAYING": "Lecture", "PAUSED": "En pause", "BUFFERING": "Chargement"}
 POLICE = dessin.POLICE
 PAGES = {  # onglet : icône, sous-titre
     "Son": (dessin.SON, "Radios, podcasts et musique, sur tes enceintes ou ton PC"),
-    "Playlist": (dessin.LISTE, "Tes chanteurs favoris, sur tes enceintes et sur YouTube Music"),
+    "Playlist": (dessin.LISTE, "Tes chanteurs favoris sur tes enceintes, et toutes tes playlists YouTube Music"),
     "Lumière": (dessin.LAMPE, "Lampes de la maison, pièce par pièce"),
     "Autres": (dessin.PRISE, "Climatiseurs, télévisions et prises"),
     "Réglages": (dessin.REGLER, "Apparence, compte et appareils"),
@@ -92,6 +94,7 @@ class Fenetre(ctk.CTk):
         self.assistant, self.enceintes, self.pc, self.maj = assistant, enceintes, pc, maj
         self.son = son  # second compte Google, facultatif : celui qui lance la musique et les radios sur les enceintes
         self.importation = importation  # envoi de la playlist dans YouTube Music
+        self.bibliotheque = Bibliotheque(importation)  # toutes les playlists de ce compte
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
         self._onglet, self._etats, self._lus = "Lumière", {}, set()
@@ -1518,6 +1521,8 @@ class Fenetre(ctk.CTk):
 
         def retirer():
             google.retirer()
+            if google is self.importation.compte:
+                self.bibliotheque.oublier()
             self.dire("Tes enceintes utilisent de nouveau le compte de la maison." if google is self.son
                       else "OverDomo a oublié ce compte YouTube. Ta playlist y reste.")
             self._ouvrir(self._vue if google is self.importation.compte else None)
@@ -1543,6 +1548,20 @@ class Fenetre(ctk.CTk):
 
         connecter.configure(command=lancer)
         champ.bind("<Return>", lancer)
+
+    # Toutes les playlists du compte YouTube Music.
+
+    def _page_bibliotheque(self, cochees=(), relire=False):
+        PageListes(self.page, self, cochees, relire).pack(fill="both", expand=True)
+
+    def _page_nouvelle(self):
+        PageNouvelle(self.page, self).pack(fill="both", expand=True)
+
+    def _page_titres(self, ident):
+        PageTitres(self.page, self, ident).pack(fill="both", expand=True)
+
+    def _page_ajout(self, idents):
+        PageAjout(self.page, self, idents).pack(fill="both", expand=True)
 
     def _page_youtube(self):
         """Compte où « Ma playlist » est copiée."""
@@ -1870,6 +1889,7 @@ class Fenetre(ctk.CTk):
                 self.dire(f"Tes enceintes utilisent maintenant {compte or 'ce compte'}.")
                 return self._aller(self._onglet)
             if google is self.importation.compte:
+                self.bibliotheque.oublier()
                 self.dire(f"YouTube Music est connecté avec {compte or 'ce compte'}.")
                 return self._ouvrir(None) if self._vue == ("youtube",) else None
             self.dire(f"Google est connecté avec {compte}." if compte else "Google est connecté.")

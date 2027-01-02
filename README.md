@@ -39,7 +39,7 @@ Si ton abonnement YouTube Music Premium est sur un autre compte que celui de la 
 Chaque page tient à l'écran, sans ascenseur. Si la fenêtre est petite, **Suivant** affiche les autres tuiles.
 
 - **Son** : choisis une enceinte ou **Mon PC** en haut, puis règle le volume, la lecture et l'arrêt automatique. En dessous, cherche une radio, un podcast ou une musique. **Toutes** lance la même radio ou le même podcast partout, ou arrête tout.
-- **Playlist** : les titres de tes chanteurs favoris, où les écouter, et leur copie sur YouTube Music.
+- **Playlist** : les titres de tes chanteurs favoris, où les écouter, et leur copie sur YouTube Music. **Mes playlists** montre toutes celles de ton compte YouTube Music.
 - **Lumière** : une tuile par pièce. L'interrupteur commande toute la pièce, et celui du haut toutes les lampes : il éteint tout si au moins une est allumée ; la flèche **›** montre ses lampes, et la flèche d'une lampe ouvre sa roue des couleurs, sa luminosité et son blanc. **Couleurs de la pièce** règle toutes les lampes allumées à la fois. Google n'accepte que des noms de couleurs : OverDomo envoie la teinte la plus proche parmi 36, ou parmi 8 si Google ne comprend pas le nom de la lampe en anglais.
 - **Autres** : climatiseurs, télévisions et prises. La flèche **›** ouvre les réglages d'un climatiseur ou d'une télévision.
 - **Réglages** : thème, image du menu, liste des appareils, vérification vocale et mises à jour.
@@ -87,6 +87,20 @@ Avant le premier envoi, clique sur **Connecter mon compte** :
 3. Clique sur **Se connecter** et choisis le compte où tu écoutes YouTube Music. Il lui faut une chaîne YouTube.
 
 OverDomo cherche chaque nouveau titre sur YouTube Music, puis l'ajoute : compte quelques secondes par titre, en laissant le programme ouvert. YouTube accepte environ 199 changements par jour, séparément des 500 demandes de Google Assistant. Une mise à jour interrompue se continue plus tard, même après un redémarrage.
+
+### Toutes tes playlists YouTube Music
+
+Onglet **Playlist**, puis **Mes playlists** : toutes celles que tu as créées dans ton compte. Le bouton apparaît une fois ton compte connecté.
+
+- **Créer** : **Nouvelle playlist**, puis un nom par ligne pour en créer plusieurs d'un coup. Elles sont privées, sauf si tu choisis un autre accès.
+- **Modifier une playlist** : clique dessus. Change son nom, sa description ou son accès, puis **Enregistrer**. Coche des titres pour les retirer, les mettre au début ou à la fin, ou les **placer avant** un autre.
+- **Ajouter des titres** : écris un titre, un artiste, ou colle un lien YouTube, puis Entrée. Chaque clic ajoute un titre à la fin.
+- **En changer plusieurs à la fois** : coche-les dans la liste, puis change leur accès, ajoute-leur les mêmes titres ou supprime-les.
+- **Supprimer** : OverDomo montre le nom de chaque playlist et attend ta confirmation. C'est définitif, YouTube ne permet pas de les récupérer.
+
+Chaque playlist créée, modifiée ou supprimée, et chaque titre ajouté, retiré ou déplacé, compte pour un changement, parmi les 199 environ que YouTube accepte par jour. Si la limite arrive au milieu, ce qui est fait reste fait, et OverDomo dit où il s'est arrêté. Chercher un titre ne compte pas.
+
+Les playlists enregistrées d'autres personnes et celles que YouTube remplit tout seul, comme « Musique "J'aime" », n'y sont pas. Une playlist toute neuve peut mettre quelques secondes à apparaître ailleurs.
 
 ### Écouter sur le PC
 
