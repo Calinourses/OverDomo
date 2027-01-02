@@ -34,6 +34,8 @@ Un nouveau client peut mettre quelques heures à être actif. Si l'autorisation 
 
 Si ton abonnement YouTube Music Premium est sur un autre compte que celui de la maison, va dans **Réglages**, **Compte de ta musique**, puis **Choisir un compte**. Cette seule adresse lance la musique et les radios demandées à Google sur tes enceintes, et garde tes playlists ; les lumières et les objets restent avec celui de la maison. Il doit faire partie de la maison où sont les enceintes, et des **Utilisateurs tests** si l'application est restée en mode test.
 
+Pour vérifier, ouvre l'application Google Home avec cette adresse : elle doit montrer toute ta maison, lampes comprises. Voir les enceintes ne suffit pas, car l'application montre aussi celles du même Wi-Fi à quelqu'un qui n'est pas dans la maison. S'il manque quelque chose, invite cette adresse, puis accepte l'invitation avec elle.
+
 Sur la page de Google, coche toutes les cases. Si tu avais connecté ce compte avant que les deux réglages soient réunis, OverDomo affiche en haut un bouton **Autoriser** : il suffit d'une fois. **Retirer ce compte** revient à celui de la maison pour tes enceintes.
 
 ## Les onglets

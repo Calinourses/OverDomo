@@ -36,8 +36,9 @@ ICONES = {ap.LUMIERE: dessin.LAMPE, ap.PRISE: dessin.PRISE, ap.CLIM: dessin.CLIM
 TOUTES = "toutes"
 SANS_MAISON = ("Le compte Google connecté n'a pas accès à ta maison. Invite-le dans l'application Google Home, puis accepte "
                "l'invitation avec lui.")
-SANS_ENCEINTES = ("Google ne répond pas avec le compte de ta musique. Vérifie dans l'application Google Home qu'il fait partie "
-                  "de la maison où elles sont.")
+# L'application montre les enceintes du même Wi-Fi à tout le monde : les voir ne prouve pas qu'on fait partie de la maison.
+SANS_ENCEINTES = ("Google ne trouve pas ta maison avec {}. Dans l'application Google Home, cette adresse doit voir toute ta maison, "
+                  "pas seulement tes enceintes : sinon, invite-la.")
 LIMITE = "Google ne répond plus pour l'instant : trop de demandes en peu de temps. Réessaie plus tard."
 MINUTEURS = {"Jamais": 0, "15 min": 15, "30 min": 30, "1 heure": 60, "2 heures": 120}
 
@@ -1605,7 +1606,7 @@ class Fenetre(ctk.CTk):
              f"https://console.cloud.google.com/apis/library/youtube.googleapis.com{config.projet_google()}"),
             ("2. Ajoute le compte de ta musique : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
              f"https://console.cloud.google.com/auth/audience{config.projet_google()}"),
-            ("3. Dans Google Home, il doit faire partie de la maison où sont tes enceintes.", None, None),
+            ("3. Dans Google Home, il doit voir toute ta maison, pas seulement tes enceintes. Sinon, invite-le.", None, None),
             ("4. Pour choisir un titre exact, il lui faut YouTube Music Premium.", "Voir ses abonnements",
              "https://www.youtube.com/paid_memberships")))
 
@@ -1766,7 +1767,8 @@ class Fenetre(ctk.CTk):
         """
         if not repond and not self._insister(ap.COMPTAGES["total"], google=google):
             raise OverDomoError(LIMITE if not self._insister("quelle heure est-il ?", google=google)
-                                else SANS_ENCEINTES if google is self.son else SANS_MAISON)
+                                else SANS_ENCEINTES.format(google.compte() or "le compte de ta musique") if google is self.son
+                                else SANS_MAISON)
 
     def demander(self, phrase):
         """Lance une écoute sur une enceinte, sans jamais répéter ; explique un silence. À appeler hors du fil graphique."""

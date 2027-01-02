@@ -1749,7 +1749,7 @@ class TestFenetre(unittest.TestCase):
         self.assistant.dire.reset_mock()
         self.son.dire.side_effect = dire
         self.assertEqual(self.f.demander("joue Kyo"), "Voici Kyo")
-        with self.assertRaisesRegex(OverDomoError, "compte de ta musique"):
+        with self.assertRaisesRegex(OverDomoError, "ta maison avec premium@exemple.test"):
             self.f.demander("joue Orelsan")
         self.assistant.dire.assert_not_called()
 
