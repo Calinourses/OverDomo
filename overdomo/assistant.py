@@ -44,8 +44,8 @@ def html_en_texte(html: bytes | None) -> str:
 
 
 class Assistant(Compte):
-    def __init__(self, langue: str, jeton: str = "token.json"):
-        super().__init__(jeton, SCOPES)
+    def __init__(self, langue: str, jeton: str = "token.json", droits: list[str] = SCOPES):
+        super().__init__(jeton, droits)
         self.langue = langue
         self._places = threading.Semaphore(SIMULTANEES)
         self._connexions = {}  # langue : (connexion ouverte, moment de sa dernière réponse)
@@ -53,7 +53,8 @@ class Assistant(Compte):
     def _oublier(self) -> None:
         """Abandonne les connexions ouvertes ; les suivantes reliront le jeton."""
         with self._acces:
-            self._identite, anciennes, self._connexions = None, self._connexions, {}
+            self._identite = self._accordes = None
+            anciennes, self._connexions = self._connexions, {}
         for connexion, _ in anciennes.values():
             connexion.close()
 

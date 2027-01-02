@@ -25,7 +25,7 @@ class Compte:
         self._acces = threading.Lock()  # une seule lecture ou un seul renouvellement du jeton à la fois
         self._connexion = threading.Lock()
         self._flux, self._annulee = None, False  # connexion en attente dans le navigateur
-        self._identite = None
+        self._identite = self._accordes = None  # lus dans le jeton à la première demande
         self.expire = False  # autorisation refusée par Google : il faut se reconnecter
 
     def connecte(self) -> bool:
@@ -43,11 +43,21 @@ class Compte:
         self.expire = False
 
     def compte(self) -> str:
-        """Adresse du compte Google connecté ; vide si elle n'est pas connue."""
+        """Adresse du compte Google choisi, même à reconnecter ; vide si elle n'est pas connue."""
         try:
-            return json.loads(self._jeton.read_text("utf-8")).get("account", "") if self.connecte() else ""
+            return json.loads(self._jeton.read_text("utf-8")).get("account", "")
         except (OSError, ValueError):
             return ""
+
+    def permet(self, droits: list[str] | None = None) -> bool:
+        """Vrai si le compte a accordé ces droits ; par défaut, tous ceux qu'OverDomo lui demande aujourd'hui."""
+        if self._accordes is None:
+            try:
+                accordes = json.loads(self._jeton.read_text("utf-8")).get("scopes")
+            except (OSError, ValueError):
+                return False
+            self._accordes = set(self._droits if accordes is None else accordes)
+        return self._accordes.issuperset(droits or self._droits)
 
     def connecter(self, adresse: str = "") -> None:
         """Ouvre le navigateur sur la page d'autorisation Google, avec l'adresse déjà remplie si elle est donnée.
@@ -73,7 +83,7 @@ class Compte:
             self.expire = False
         except OverDomoError:
             raise
-        except Warning as e:  # la case de l'Assistant n'a pas été cochée
+        except Warning as e:  # une case n'a pas été cochée
             raise OverDomoError("Il manque une autorisation : recommence et coche toutes les cases chez Google.") from e
         except Exception as e:  # refus, délai dépassé, fichier invalide…
             if self._annulee:
@@ -98,7 +108,7 @@ class Compte:
     def _oublier(self) -> None:
         """Le jeton sera relu à la prochaine demande."""
         with self._acces:
-            self._identite = None
+            self._identite = self._accordes = None
 
     def entete(self) -> dict:
         """Preuve d'identité à joindre à une demande."""
@@ -116,7 +126,9 @@ class Compte:
                 raise OverDomoError("Google n'est pas encore connecté.")
             try:
                 if self._identite is None:
-                    self._identite = Credentials.from_authorized_user_file(str(self._jeton), self._droits)
+                    # Seulement les droits déjà accordés : en demander un de plus ferait refuser le jeton.
+                    accordes = [d for d in self._droits if self.permet([d])]
+                    self._identite = Credentials.from_authorized_user_file(str(self._jeton), accordes)
                 if not self._identite.valid:
                     self._identite.refresh(Request())
                     config.ecrire(self._jeton, self._identite.to_json())

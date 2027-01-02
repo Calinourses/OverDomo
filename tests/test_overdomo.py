@@ -30,12 +30,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
 
-from overdomo import OverDomoError, config, misesajour, systeme
+from overdomo import OverDomoError, __main__, config, misesajour, systeme
 from overdomo import appareils as ap
 from overdomo import annuaires, dessin, ecoute, ordinateur, youtube
 from overdomo.dessin import Bouton, Choix, Tuile
 from overdomo.assistant import SCOPES, Assistant, html_en_texte
-from overdomo.collection import Collection, Refus
+from overdomo.collection import DROITS, Collection, Refus
 from overdomo.compte import IDENTITE
 from overdomo.enceintes import Enceintes
 from overdomo.fenetre import Fenetre
@@ -103,7 +103,7 @@ class TestAssistant(unittest.TestCase):
             self.assertEqual(a.compte(), compte)
 
     def test_deux_comptes(self):
-        maison, son = Assistant("fr-FR"), Assistant("fr-FR", "token_enceintes.json")
+        maison, son = Assistant("fr-FR"), Assistant("fr-FR", "token_youtube.json", [*SCOPES, *DROITS])
         self.addCleanup(maison._jeton.unlink, missing_ok=True)
         for a, compte in ((maison, "maison@exemple.test"), (son, "son@exemple.test")):
             self.assertFalse(a.enregistre())
@@ -113,6 +113,33 @@ class TestAssistant(unittest.TestCase):
         self.assertEqual((son.connecte(), son.enregistre()), (False, True))
         son.retirer()
         self.assertEqual((son.enregistre(), son.expire, maison.compte()), (False, False, "maison@exemple.test"))
+
+    def test_un_seul_compte_pour_la_musique(self):
+        """Le jeton d'avant sert dans la limite de ses droits, sans en demander d'autres à Google."""
+        jeton, ancien = config.DOSSIER / "token_youtube.json", config.DOSSIER / "token_enceintes.json"
+        base = {"client_id": "x", "client_secret": "x", "refresh_token": "x"}
+        for fichier in (jeton, ancien):
+            self.addCleanup(fichier.unlink, missing_ok=True)
+        self.assertEqual((__main__.compte_musique("fr-FR").enregistre(), __main__.compte_musique("fr-FR").permet()), (False, False))
+        config.ecrire(jeton, json.dumps({**base, "account": "playlists@exemple.test", "scopes": DROITS}))
+        config.ecrire(ancien, json.dumps({**base, "account": "enceintes@exemple.test", "scopes": SCOPES}))
+        for adresse, accordes, manquants in (("playlists@exemple.test", DROITS, SCOPES), ("enceintes@exemple.test", SCOPES, DROITS)):
+            son = __main__.compte_musique("fr-FR")
+            self.assertEqual((son.compte(), son.permet(accordes), son.permet(manquants), son.permet(), ancien.exists()),
+                             (adresse, True, False, False, False))
+            with patch("google.oauth2.credentials.Credentials.refresh"):
+                self.assertEqual(son._identifiants().scopes, accordes)
+            son._oublier()
+            self.assertFalse(son.permet())  # les droits survivent au renouvellement
+            jeton.unlink()
+            config.ecrire(ancien, json.dumps({**base, "account": "enceintes@exemple.test", "scopes": SCOPES}))
+        son = __main__.compte_musique("fr-FR")
+        self.assertFalse(son.permet())
+        with patch.object(config, "secret_client"), patch("google_auth_oauthlib.flow.InstalledAppFlow") as flux:
+            flux.from_client_secrets_file.return_value.run_local_server.return_value = Credentials("t", "r", scopes=[*IDENTITE, *SCOPES, *DROITS])
+            son.connecter("premium@exemple.test")
+            self.assertEqual(flux.from_client_secrets_file.call_args.args[1], [*IDENTITE, *SCOPES, *DROITS])
+        self.assertTrue(son.permet())
 
     def test_connexion_annulee(self):
         """Le vrai serveur local attend la réponse de Google ; Annuler le libère et garde le compte actuel."""
@@ -1244,10 +1271,10 @@ class TestFenetre(unittest.TestCase):
         self.pc.etat.return_value = Ordinateur({}, MagicMock(active=False)).etat()
         self.pc.reglages.return_value = {"sortie": ordinateur.WINDOWS, "volume": 50}
         self.son = MagicMock(expire=False)
-        self.son.enregistre.return_value = self.son.connecte.return_value = False
-        self.collection = Collection(MagicMock(expire=False), MagicMock())
-        self.collection.compte.connecte.return_value = self.collection.compte.enregistre.return_value = False
-        self.f = Fenetre(self.assistant, self.enceintes, self.pc, self.maj, self.son, self.collection)
+        self.son.enregistre.return_value = self.son.connecte.return_value = self.son.permet.return_value = False
+        self.son.compte.return_value = ""
+        self.collection = Collection(self.son, MagicMock())
+        self.f = Fenetre(self.assistant, self.enceintes, self.pc, self.maj, self.collection)
         self.f.withdraw()
         self.messages, dire = [], self.f.dire
         self.f.dire = lambda texte, erreur=False: (self.messages.append(texte), dire(texte, erreur))[1]
@@ -1687,42 +1714,83 @@ class TestFenetre(unittest.TestCase):
         self.attendre(lambda: "avec autre@exemple.test" in self.f.message.cget("text"))
         self.assertIn("Lumières et objets : autre@exemple.test", [e.cget("text") for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkLabel)])
 
-    def test_compte_des_enceintes(self):
-        """Un second compte lance la musique ; la maison garde le sien."""
-        def choisi(adresse=""):
-            self.son.enregistre.return_value = self.son.connecte.return_value = True
-            self.son.expire, self.son.compte.return_value = False, adresse or "premium@exemple.test"
+    def choisir_musique(self, *droits, adresse="premium@exemple.test", expire=False):
+        """Un compte de la musique qui a accordé ces droits."""
+        self.son.compte.return_value, self.son.expire = adresse, expire
+        self.son.enregistre.return_value, self.son.connecte.return_value = True, not expire
+        self.son.permet.side_effect = lambda voulus=None: set(voulus or [*SCOPES, *DROITS]) <= set(droits)
+
+    def test_compte_de_la_musique(self):
+        """Une seule adresse pour les enceintes et les playlists ; la maison garde la sienne."""
         def textes():
             return " ".join(e.cget("text") for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkLabel))
+
+        def bouton(nom):
+            dict(self.boutons(self.f.page))[nom].invoke()
+
+        def champ():
+            return next((e for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkEntry)), None)
+
+        def dire(q, *_):
+            return {"joue Kyo": "Voici Kyo", "quelle heure est-il ?": "20:24"}.get(q, "")
+
         self.assertEqual(self.f.demander("joue Kyo"), "D'accord")
         self.son.dire.assert_not_called()  # sans second compte, celui de la maison sert à tout
         self.f._aller("Réglages")
-        self.assertIn("Musique et radios : le même que la maison", textes())
-        dict(self.boutons(self.f.page))["Choisir un autre compte"].invoke()
-        next(e for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkEntry)).insert(0, "premium@exemple.test")
-        self.son.connecter.side_effect = choisi
-        dict(self.boutons(self.f.page))["Se connecter"].invoke()
-        self.attendre(lambda: "Tes enceintes utilisent maintenant premium@exemple.test." in self.messages)
+        self.assertIn("tes enceintes utilisent celui de la maison", textes())
+        bouton("Choisir un compte")
+        champ().insert(0, "premium@exemple.test")
+        self.son.connecter.side_effect = lambda _: self.choisir_musique(*SCOPES, *DROITS)
+        bouton("Se connecter")
+        self.attendre(lambda: "Tes enceintes et tes playlists utilisent maintenant premium@exemple.test." in self.messages)
+        self.assertIn("Enceintes et playlists : premium@exemple.test", textes())
         self.assistant.connecter.assert_not_called()
 
         self.assistant.dire.reset_mock()
-        self.son.dire.side_effect = lambda q, *_: {"joue Kyo": "Voici Kyo", "quelle heure est-il ?": "20:24"}.get(q, "")
+        self.son.dire.side_effect = dire
         self.assertEqual(self.f.demander("joue Kyo"), "Voici Kyo")
-        with self.assertRaisesRegex(OverDomoError, "compte des enceintes"):
+        with self.assertRaisesRegex(OverDomoError, "compte de ta musique"):
             self.f.demander("joue Orelsan")
         self.assistant.dire.assert_not_called()
 
-        self.son.connecte.return_value, self.son.expire = False, True
-        self.f._actualiser()
-        self.assertIn("compte des enceintes a expiré", self.f.l_google.cget("text"))
+        self.choisir_musique(*SCOPES, *DROITS, expire=True)
+        self.attendre(lambda: "Reconnecte premium@exemple.test" in self.f.l_google.cget("text"))
+        self.son.connecter.reset_mock()
         self.f.b_google.invoke()
-        self.attendre(lambda: self.son.connecter.call_count == 2 and not self.f._a_connecter())
+        self.attendre(lambda: not self.f._a_connecter())
+        self.son.connecter.assert_called_once_with("premium@exemple.test")
         self.assistant.connecter.assert_not_called()
-        self.son.retirer.side_effect = lambda: setattr(self.son.enregistre, "return_value", False)
+        bouton("Changer ou retirer")
+        self.assertIsNone(champ())
+        self.son.retirer.side_effect = lambda: (self.choisir_musique(adresse=""), setattr(self.son.enregistre, "return_value", False))
+        bouton("Retirer ce compte")
+        self.assertEqual(champ().get(), "")
+        self.assertIsNone(self.f._a_connecter())
+        self.assertEqual(self.f.demander("joue Kyo"), "D'accord")
+
+    def test_compte_des_playlists_a_autoriser(self):
+        """Connecté avant la 2027.1.2 pour ses playlists seulement : un clic l'autorise aussi pour les enceintes."""
+        self.choisir_musique(*DROITS)
+        self.attendre(lambda: self.f.c_google.winfo_manager())
+        self.assertIn("premium@exemple.test pour tes enceintes aussi", self.f.l_google.cget("text"))
+        self.assertEqual(self.f.b_google.cget("text"), "Autoriser")
+        self.assertTrue(self.collection.connecte())  # les playlists marchent déjà
+        self.assertEqual(self.f.demander("joue Kyo"), "D'accord")
+        self.son.dire.assert_not_called()
+        self.assertIn("n'utilisent pas encore premium@exemple.test", self.f.station())
         self.f._aller("Réglages")
-        dict(self.boutons(self.f.page))["Changer ou retirer"].invoke()
-        dict(self.boutons(self.f.page))["Retirer ce compte"].invoke()
-        self.assertEqual(self.f._compte_google(self.son), "le même que la maison")
+        dict(self.boutons(self.f.page))["Autoriser"].invoke()
+        self.assertEqual(next(e for e in self.enfants(self.f.page) if isinstance(e, ctk.CTkEntry)).get(), "premium@exemple.test")
+        self.son.connecter.side_effect = lambda _: self.choisir_musique(*SCOPES, *DROITS)
+        self.f.b_google.invoke()
+        self.attendre(lambda: not self.f.c_google.winfo_manager())
+        self.son.connecter.assert_called_once_with("premium@exemple.test")
+        self.son.dire.return_value = "Voici Kyo"
+        self.assertEqual(self.f.demander("joue Kyo"), "Voici Kyo")
+        self.assertIn("premium@exemple.test", self.f.station())
+        self.choisir_musique(*SCOPES)
+        self.assertFalse(self.collection.connecte())
+        self.attendre(lambda: "pour tes playlists aussi" in self.f.l_google.cget("text"))
 
     def test_nouvel_appareil(self):
         self.reponses.update({ap.COMPTAGES["total"]: "5 appareils sont éteints", ap.COMPTAGES[ap.PRISE]: "1 prise est allumée"})
@@ -1994,7 +2062,7 @@ class TestFenetre(unittest.TestCase):
         for lancer in (lambda: salon._agir("lancer", titre), lambda: self.f._enchainer("u1", [titre])):
             self.messages.clear()
             lancer()
-            self.attendre(lambda: any("YouTube Music Premium n'est pas actif" in m for m in self.messages))
+            self.attendre(lambda: any("YouTube Music Premium ne semble pas actif sur moi@exemple.test" in m for m in self.messages))
 
     def test_silence_explique(self):
         """Google muet partout : trop de demandes. Muet seulement sur la maison : ce compte n'en fait pas partie."""
@@ -2229,7 +2297,7 @@ class TestFenetre(unittest.TestCase):
             page.b_envoyer.invoke()
             boutons = dict(self.boutons(self.f.page))
             self.assertLessEqual({"Se connecter", "Activer YouTube", "Ouvrir Audience"}, set(boutons))
-            compte.connecter.side_effect = lambda adresse: setattr(compte.connecte, "return_value", True)
+            compte.connecter.side_effect = lambda _: self.choisir_musique(*SCOPES, *DROITS)
             boutons["Se connecter"].invoke()
             self.attendre(self.page)  # retour tout seul à la playlist
             page = self.page()

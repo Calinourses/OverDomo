@@ -237,7 +237,7 @@ class Recherche(ctk.CTkFrame):
 
         def reussi(reponse):
             if choix["type"] == "titre" and "station" in reponse.lower():
-                reponse = ecoute.STATION.format(self.fenetre.service)
+                reponse = self.fenetre.station()
             self.fenetre.dire(reponse or "Google n'a pas répondu. Si rien ne démarre, réessaie.",
                               erreur=not reponse or ap.refus(reponse))
 

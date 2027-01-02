@@ -14,6 +14,7 @@ import customtkinter as ctk
 from . import VERSION, OverDomoError, annuaires, config, ecoute, systeme
 from . import appareils as ap
 from . import dessin
+from .assistant import SCOPES
 from .ordinateur import PC
 from .page_playlist import PageListes, PagePlaylist, pluriel
 from .playlist import ECHEC, MARGE, SUIVANT, Playlist
@@ -35,7 +36,7 @@ ICONES = {ap.LUMIERE: dessin.LAMPE, ap.PRISE: dessin.PRISE, ap.CLIM: dessin.CLIM
 TOUTES = "toutes"
 SANS_MAISON = ("Le compte Google connecté n'a pas accès à ta maison. Invite-le dans l'application Google Home, puis accepte "
                "l'invitation avec lui.")
-SANS_ENCEINTES = ("Google ne répond pas avec le compte des enceintes. Vérifie dans l'application Google Home qu'il fait partie "
+SANS_ENCEINTES = ("Google ne répond pas avec le compte de ta musique. Vérifie dans l'application Google Home qu'il fait partie "
                   "de la maison où elles sont.")
 LIMITE = "Google ne répond plus pour l'instant : trop de demandes en peu de temps. Réessaie plus tard."
 MINUTEURS = {"Jamais": 0, "15 min": 15, "30 min": 30, "1 heure": 60, "2 heures": 120}
@@ -87,11 +88,11 @@ class Curseur(ctk.CTkSlider):
 
 
 class Fenetre(ctk.CTk):
-    def __init__(self, assistant, enceintes, pc, maj, son, collection):
+    def __init__(self, assistant, enceintes, pc, maj, collection):
         super().__init__()
         self.assistant, self.enceintes, self.pc, self.maj = assistant, enceintes, pc, maj
-        self.son = son  # second compte Google, facultatif : celui qui lance la musique et les radios sur les enceintes
         self.collection = collection  # les playlists, et leur copie sur YouTube Music
+        self.son = collection.compte  # second compte Google, facultatif : il lance aussi la musique et les radios sur les enceintes
         self.lecture_listes, self._listes_lues = False, 0
         self._resultats = queue.Queue()
         self._effacement, self._ferme = None, threading.Event()
@@ -276,15 +277,16 @@ class Fenetre(ctk.CTk):
         self.entete = dessin.Entete(droite, t)
         self.entete.pack(fill="x", pady=(0, 8))
         self.message = self._texte(droite)
-        self.message.configure(justify="left", wraplength=760)
+        self.message.configure(justify="left", wraplength=720)
         self.message.pack(side="bottom", fill="x", padx=20, pady=6)
 
         self.avis = self._ligne(droite, padx=12)
         self.c_google = self._cadre(self.avis, t.action)
         self.l_google = self._texte(self.c_google)
-        self.l_google.pack(side="left", padx=12, pady=10)
-        self.b_google = self._bouton(self.c_google, "Connecter Google", lambda: self._connecter(google=self._a_connecter()), True, width=140)
+        self.l_google.configure(justify="left", wraplength=540)
+        self.b_google = self._bouton(self.c_google, "Connecter Google", self._reconnecter, True, width=140)
         self.b_google.pack(side="right", padx=12, pady=10)
+        self.l_google.pack(side="left", padx=12, pady=10)
         self.c_nouveaux = self._cadre(self.avis, t.actif)
         self.l_nouveaux = self._texte(self.c_nouveaux)
         self.l_nouveaux.pack(side="left", padx=12, pady=10)
@@ -593,7 +595,7 @@ class Fenetre(ctk.CTk):
 
     def lire_playlists(self):
         """Relit la liste des playlists du compte YouTube Music, au plus une fois par minute."""
-        if self.lecture_listes or not self.collection.compte.connecte() or time.time() - self._listes_lues < 60:
+        if self.lecture_listes or not self.collection.connecte() or time.time() - self._listes_lues < 60:
             return
         self.lecture_listes, self._listes_lues = True, time.time()
 
@@ -672,7 +674,7 @@ class Fenetre(ctk.CTk):
             if reponse is None or ap.refus(reponse):
                 self._suite_playlist(ident, playlist.rate())
             elif "station" in reponse.lower():
-                self.dire(f"{annonce}. {ecoute.STATION.format(self.service)}")
+                self.dire(f"{annonce}. {self.station()}")
 
         def demander():
             try:
@@ -723,9 +725,9 @@ class Fenetre(ctk.CTk):
         a_connecter = self._a_connecter()
         self._montrer(self.c_google, bool(a_connecter))
         self.entete.connexion(bool(self.assistant.connecte()))
-        self._ecrire(self.l_google, "L'autorisation Google du compte des enceintes a expiré. Reconnecte-le pour lancer ta musique."
-                     if a_connecter is self.son else "L'autorisation Google a expiré. Reconnecte-toi pour piloter tes appareils."
+        self._ecrire(self.l_google, self._avis_musique() if a_connecter is self.son else "L'autorisation Google a expiré. Reconnecte-toi pour piloter tes appareils."
                      if self.assistant.expire else "Connecte Google pour piloter les lumières et objets.")
+        self._ecrire(self.b_google, "Autoriser" if a_connecter is self.son else "Connecter Google")
         maj = self.maj.disponible
         self._montrer(self.c_maj, bool(maj))
         self._montrer(self.c_nouveaux, bool(self._nouveaux))
@@ -1402,10 +1404,12 @@ class Fenetre(ctk.CTk):
             self._bouton(ligne, "Retirer", self._retirer_decor, width=106).pack(side="right", padx=(0, 8))
         self._bouton(reglage("Compte de la maison", f"Lumières et objets : {self._compte_google(self.assistant)}"),
                      "Changer de compte" if self.assistant.connecte() else "Se connecter",
-                     lambda: self._ouvrir(("compte", self.assistant)), width=220).pack(side="right")
-        self._bouton(reglage("Compte des enceintes", f"Musique et radios : {self._compte_google(self.son)}"),
-                     "Changer ou retirer" if self.son.enregistre() else "Choisir un autre compte",
-                     lambda: self._ouvrir(("compte", self.son)), width=220).pack(side="right")
+                     lambda: self._ouvrir(("compte",)), width=220).pack(side="right")
+        choisi = self.son.enregistre()
+        self._bouton(reglage("Compte de ta musique", f"Enceintes et playlists : {self._compte_google(self.son)}" if choisi
+                             else "Pas encore choisi : tes enceintes utilisent celui de la maison"),
+                     "Choisir un compte" if not choisi else "Changer ou retirer" if self.son.permet() else "Autoriser",
+                     lambda: self._ouvrir(("youtube",)), width=220).pack(side="right")
         b = self._bouton(reglage("YouTube Music sur le PC", "Ton compte Premium, pour écouter sur Mon PC sans publicité"),
                          "Ouvrir YouTube Music", lambda: self._connecter_youtube(b), width=220)
         b.pack(side="right")
@@ -1516,15 +1520,37 @@ class Fenetre(ctk.CTk):
             self._installer()
 
     def _compte_google(self, google):
-        if google is self.son and not google.enregistre():
-            return "le même que la maison"
         if not google.connecte():
             return "à reconnecter" if google.expire else "pas connecté"
-        return google.compte() or "connecté"
+        return (google.compte() or "connecté") + ", à autoriser" * (not google.permet())
 
     def _a_connecter(self):
         """Le compte Google à connecter, ou None si tout va bien."""
-        return self.assistant if not self.assistant.connecte() else self.son if self.son.expire else None
+        if not self.assistant.connecte():
+            return self.assistant
+        return self.son if self.son.expire or self.son.enregistre() and not self.son.permet() else None
+
+    def _avis_musique(self):
+        compte = self.son.compte() or "le compte de ta musique"
+        return (f"Reconnecte {compte} : Google le demande." if self.son.expire else
+                f"Autorise {compte} pour tes enceintes aussi." if not self.son.permet(SCOPES) else
+                f"Autorise {compte} pour tes playlists aussi.")
+
+    def _reconnecter(self):
+        google = self._a_connecter() or self.assistant
+        self._connecter(google.compte(), google=google)  # la page de Google s'ouvre sur la bonne adresse
+
+    def _compte_du_son(self):
+        """Celui qui lance la musique et les radios sur les enceintes ; celui de la maison tant qu'aucun autre n'y est autorisé."""
+        return self.son if self.son.permet(SCOPES) else self.assistant
+
+    def station(self):
+        """Ce qu'il faut savoir quand Google joue une station à la place du titre demandé."""
+        google = self._compte_du_son()
+        if google is not self.son and self.son.enregistre():
+            return ("Google joue une station au lieu du titre, car tes enceintes n'utilisent pas encore "
+                    f"{self.son.compte() or 'le compte de ta musique'}. Clique sur « Autoriser », en haut.")
+        return ecoute.STATION.format(self.service, google.compte() or "le compte utilisé")
 
     def _choix_compte(self, p, google):
         """Le compte connecté, et de quoi le retirer ou en connecter un autre."""
@@ -1534,16 +1560,17 @@ class Fenetre(ctk.CTk):
 
         def retirer():
             google.retirer()
-            self.dire("Tes enceintes utilisent de nouveau le compte de la maison." if google is self.son
-                      else "OverDomo a oublié ce compte YouTube. Tes playlists y restent.")
-            self._ouvrir(self._vue if google is self.collection.compte else None)
+            self.dire("OverDomo a oublié ce compte. Tes playlists y restent, et tes enceintes utilisent celui de la maison.")
+            self._ouvrir(self._vue)
 
-        if google is not self.assistant and google.enregistre():
+        if google is self.son and google.enregistre():
             self._bouton(ligne, "Retirer ce compte", retirer, width=170).pack(side="right")
-        if google is self.collection.compte and google.connecte():
+        if google is self.son and google.connecte() and google.permet():
             return
         ligne = self._ligne(p, pady=4)
         champ = self._entree(ligne, "Ton login : adresse e-mail du compte Google")
+        if google is self.son and google.compte():
+            champ.insert(0, google.compte())
         connecter = self._bouton(ligne, "Se connecter", principal=True, width=130)
         annuler = self._bouton(ligne, "Annuler", google.annuler, width=106)
         annuler.pack(side="right", padx=(8, 0))
@@ -1564,50 +1591,42 @@ class Fenetre(ctk.CTk):
         PagePlaylist(self.page, self, ident).pack(fill="both", expand=True)
 
     def _page_youtube(self, retour=None):
-        """Compte où les playlists sont copiées ; retour : la page d'où l'on vient."""
-        compte = self.collection.compte
-        p, _ = self._formulaire("Compte YouTube Music", dessin.ENVOI, retour)
-        self._choix_compte(p, compte)
+        """Le compte de la musique, pour les enceintes et les playlists ; retour : la page d'où l'on vient."""
+        p, _ = self._formulaire("Compte de ta musique", dessin.ENVOI, retour)
+        self._choix_compte(p, self.son)
+        self._aide(p, "Il lance la musique et les radios sur tes enceintes, et garde tes playlists. Tes lumières et tes objets utilisent "
+                      "toujours celui de la maison." + (
+                          "" if self.son.connecte() and self.son.permet() else " Ton mot de passe se tape sur la page de Google : "
+                          "OverDomo ne le voit jamais. Coche toutes les cases."))
+        if self._a_connecter() is self.son:  # déjà préparé : il ne manque qu'un clic, et la place du bandeau
+            return
+        self._etapes(p, "À faire une seule fois", (
+            ("1. Avec le compte de ton projet Google, clique sur « Activer ».", "Activer YouTube",
+             f"https://console.cloud.google.com/apis/library/youtube.googleapis.com{config.projet_google()}"),
+            ("2. Ajoute le compte de ta musique : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
+             f"https://console.cloud.google.com/auth/audience{config.projet_google()}"),
+            ("3. Dans Google Home, il doit faire partie de la maison où sont tes enceintes.", None, None),
+            ("4. Pour choisir un titre exact, il lui faut YouTube Music Premium.", "Voir ses abonnements",
+             "https://www.youtube.com/paid_memberships")))
 
-        def etape(texte, bouton, adresse):
-            ligne = self._ligne(p, pady=3)
-            self._texte(ligne, texte, taille=12).pack(side="left")
-            self._bouton(ligne, bouton, lambda: webbrowser.open(adresse), width=170).pack(side="right")
+    def _page_compte(self):
+        p, _ = self._formulaire("Compte de la maison", dessin.REGLER, None)
+        self._choix_compte(p, self.assistant)
+        self._aide(p, "Ton mot de passe se tape ensuite sur la page de Google, qui s'ouvre dans ton navigateur. OverDomo ne le voit "
+                      "jamais, et ton compte actuel reste connecté tant que le nouveau n'est pas accepté.")
+        self._etapes(p, "Pour utiliser un autre compte", (
+            ("1. Dans Google Home, invite-le dans ta maison, puis accepte l'invitation avec lui.", None, None),
+            ("2. Autorise-le chez Google : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
+             f"https://console.cloud.google.com/auth/audience{config.projet_google()}")))
 
-        l = self._texte(p, "OverDomo montre tes playlists, et n'y change quelque chose que quand tu cliques sur « Envoyer ». YouTube accepte "
-                        "environ 199 changements par jour. Cette limite n'a rien à voir avec les 500 demandes de tes enceintes."
-                        if compte.connecte() else "Choisis le compte où tu écoutes YouTube Music. Le mot de passe se tape sur la "
-                        "page de Google : OverDomo ne le voit jamais.", self.t.pale, taille=12)
+    def _aide(self, p, texte):
+        l = self._texte(p, texte, self.t.pale, taille=12)
         l.configure(justify="left", wraplength=690)
         l.pack(fill="x", pady=(4, 12))
-        self._texte(p, "À faire une seule fois", gras=True).pack(fill="x")
-        etape("1. Avec le compte de ton projet Google, clique sur « Activer ».", "Activer YouTube",
-              f"https://console.cloud.google.com/apis/library/youtube.googleapis.com{config.projet_google()}")
-        etape("2. Ajoute ton compte YouTube : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
-              f"https://console.cloud.google.com/auth/audience{config.projet_google()}")
 
-    def _page_compte(self, google):
-        maison = google is self.assistant
-        p, _ = self._formulaire("Compte de la maison" if maison else "Compte des enceintes", dessin.REGLER, None)
-
-        def aide(texte, **pack):
-            l = self._texte(p, texte, self.t.pale, taille=12)
-            l.configure(justify="left", wraplength=690)
-            l.pack(fill="x", **pack)
-
-        self._choix_compte(p, google)
-        aide("Ton mot de passe se tape ensuite sur la page de Google, qui s'ouvre dans ton navigateur. OverDomo ne le voit "
-             "jamais, et ton compte actuel reste connecté tant que le nouveau n'est pas accepté." + (
-                 "" if maison else " Ce compte lance seulement la musique et les radios sur tes enceintes ; les lumières et les "
-                                   "objets gardent celui de la maison."), pady=(4, 14))
-        self._texte(p, "Pour utiliser un autre compte", gras=True).pack(fill="x")
-        for texte, bouton, adresse in (
-                ("1. Dans Google Home, invite-le dans ta maison, puis accepte l'invitation avec lui." if maison else
-                 "1. Dans Google Home, il doit faire partie de la maison où sont tes enceintes.", None, None),
-                ("2. Autorise-le chez Google : Audience, Utilisateurs tests, Ajouter.", "Ouvrir Audience",
-                 "https://console.cloud.google.com/auth/audience"),
-                ("3. Pour choisir un titre exact, il lui faut YouTube Music Premium.", "Voir ses abonnements",
-                 "https://www.youtube.com/paid_memberships")):
+    def _etapes(self, p, titre, etapes):
+        self._texte(p, titre, gras=True).pack(fill="x")
+        for texte, bouton, adresse in etapes:
             ligne = self._ligne(p, pady=3)
             self._texte(ligne, texte, taille=12).pack(side="left")
             if bouton:
@@ -1751,7 +1770,7 @@ class Fenetre(ctk.CTk):
 
     def demander(self, phrase):
         """Lance une écoute sur une enceinte, sans jamais répéter ; explique un silence. À appeler hors du fil graphique."""
-        google = self.son if self.son.enregistre() else self.assistant
+        google = self._compte_du_son()
         reponse = google.dire(phrase)
         if not reponse:
             self._verifier_silence(google=google)
@@ -1886,11 +1905,8 @@ class Fenetre(ctk.CTk):
         def reussi(_):
             compte = google.compte()
             if google is self.son:
-                self.dire(f"Tes enceintes utilisent maintenant {compte or 'ce compte'}.")
-                return self._aller(self._onglet)
-            if google is self.collection.compte:
                 self._listes_lues = 0
-                self.dire(f"YouTube Music est connecté avec {compte or 'ce compte'}.")
+                self.dire(f"Tes enceintes et tes playlists utilisent maintenant {compte or 'ce compte'}.")
                 if isinstance(self._vue, tuple) and self._vue[0] == "youtube":
                     self._ouvrir(self._vue[1] if len(self._vue) > 1 else None)
                 return None
@@ -1899,7 +1915,7 @@ class Fenetre(ctk.CTk):
             self._aller(self._onglet)
             self._verifier_appareils()
 
-        self.dire("Autorise OverDomo dans la page Google qui s'ouvre.")
+        self.dire("Autorise OverDomo dans la page Google qui s'ouvre, en cochant toutes les cases.")
         self.tache(lambda: google.connecter(adresse), bouton or self.b_google, reussi)
 
     def _fenetre_import(self):

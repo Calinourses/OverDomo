@@ -39,7 +39,7 @@ def etat(collection, fiche: dict) -> str:
         faits, prevus = collection.avancement or (0, 0)
         return f"Envoi : {faits} sur {prevus}" if prevus else "Je compare avec YouTube Music…"
     if fiche["envoi"]:
-        return ("En attente : reconnecte ton compte" if not collection.compte.connecte() else "En attente" if collection.reprise < time.time()
+        return ("En attente : reconnecte ton compte" if not collection.connecte() else "En attente" if collection.reprise < time.time()
                 else "La suite partira toute seule " + ("dans quelques minutes" if collection.reprise - time.time() <= 300 else "demain après 9 h"))
     if not fiche["youtube"]:
         return "Pas encore sur YouTube Music"
@@ -94,7 +94,7 @@ class PageListes(_Page):
 
     def montrer(self):
         f, c = self.fenetre, self.collection
-        connecte = c.compte.connecte()
+        connecte = c.connecte()
         f._ecrire(self.b_compte, "Mon compte YouTube" if connecte else "Connecter YouTube Music")
         f._ecrire(self.l_etat, "Je lis ton compte YouTube Music…" if f.lecture_listes else "")
         jouees = {id(p.fiche) for p in f._playlists.values()}
@@ -160,7 +160,7 @@ class PagePlaylist(_Page):
         self.grille = dessin.Choix(self, f.t, self._agir)
         self.options = self._creer_options()
         self.choisir(CHANTEURS if self.fiche["chanteurs"] or not self.fiche["titres"] and self.fiche["lue"] else TITRES)
-        if self.fiche["youtube"] and self.collection.compte.connecte():
+        if self.fiche["youtube"] and self.collection.connecte():
             f.tache(lambda: self.collection.relire(self.fiche))
         if ident is None:
             self.after(50, lambda: self.winfo_exists() and self.nom.focus_set())
@@ -211,7 +211,7 @@ class PagePlaylist(_Page):
         remplie = c.en_composition is p
         f._ecrire(self.l_resume, "Je choisis les titres…" if remplie else "Je lis ses titres…" if not p["lue"]
                   else resume(p) if p["titres"] or p["chanteurs"] else "Donne-lui un nom, puis coche des chanteurs.")
-        connecte = c.compte.connecte()
+        connecte = c.connecte()
         f._ecrire(self.l_etat, etat(c, p) if connecte or p["envoi"] else "")
         envoi = p["envoi"] or c.en_envoi is p
         f._ecrire(self.b_envoyer, "Arrêter l'envoi" if envoi else "Envoyer" if connecte else "Connecter YouTube")
@@ -424,7 +424,7 @@ class PagePlaylist(_Page):
         if p["envoi"]:
             c.arreter(p)
             return f.dire("Envoi arrêté. « Envoyer » le reprendra où il en était.")
-        if not c.compte.connecte():
+        if not c.connecte():
             return f._ouvrir(("youtube", ("playlist", p["id"])))
         c.demander_envoi(p)
         f.dire("J'envoie la playlist sur YouTube Music. Laisse OverDomo ouvert.")

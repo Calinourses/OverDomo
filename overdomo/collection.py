@@ -302,12 +302,16 @@ class Collection:
             self.page.arreter()
         self.garder()
 
+    def connecte(self) -> bool:
+        """Vrai si le compte est connecté et donne accès à ses playlists."""
+        return self.compte.connecte() and self.compte.permet(DROITS)
+
     def a_envoyer(self) -> dict | None:
         """Réserve la prochaine playlist à envoyer, s'il y en a une ; envoyer() doit suivre."""
         if self.en_envoi or self._ferme or time.time() < self.reprise:
             return None
         fiche = next((f for f in self.fiches if f["envoi"]), None)
-        if fiche and self.compte.connecte():
+        if fiche and self.connecte():
             self.en_envoi, self.avancement = fiche, (0, 0)
             return fiche
         return None

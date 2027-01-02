@@ -5,9 +5,8 @@ import threading
 import time
 
 from . import OverDomoError, config
-from .assistant import Assistant
+from .assistant import SCOPES, Assistant
 from .collection import DROITS, Collection
-from .compte import Compte
 from .enceintes import Enceintes
 from .misesajour import MisesAJour
 from .ordinateur import Ordinateur
@@ -31,6 +30,16 @@ def quitter() -> None:
         time.sleep(2)  # laisse le programme libérer ses fichiers
 
 
+def compte_musique(langue: str) -> Assistant:
+    """Le compte des enceintes et des playlists. Avant, chacun avait le sien : celui des playlists est gardé."""
+    jeton, ancien = config.DOSSIER / "token_youtube.json", config.DOSSIER / "token_enceintes.json"
+    if jeton.exists():
+        ancien.unlink(missing_ok=True)
+    elif ancien.exists():
+        ancien.replace(jeton)
+    return Assistant(langue, jeton.name, [*SCOPES, *DROITS])
+
+
 def ouvrir(assistant: Assistant) -> None:
     fenetre = fenetre_ouverte()
     if fenetre:
@@ -41,13 +50,13 @@ def ouvrir(assistant: Assistant) -> None:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(IDENTITE)
     from .fenetre import Fenetre
 
-    son = Assistant(assistant.langue, "token_enceintes.json")
+    son = compte_musique(assistant.langue)
     for google in (assistant, son):
         threading.Thread(target=google.prechauffer, daemon=True).start()
     enceintes, pc, maj = Enceintes(), Ordinateur(config.charger()["pc"], YouTube(config.DOSSIER / "youtube")), MisesAJour()
     # Sa propre page : la musique du PC continue pendant un envoi.
-    collection = Collection(Compte("token_youtube.json", DROITS), YouTube(config.DOSSIER / "youtube"))
-    fenetre = Fenetre(assistant, enceintes, pc, maj, son, collection)
+    collection = Collection(son, YouTube(config.DOSSIER / "youtube"))
+    fenetre = Fenetre(assistant, enceintes, pc, maj, collection)
     enceintes.demarrer()
     maj.demarrer()
     try:
